@@ -64,6 +64,7 @@ public class RemoteItem implements Comparable<RemoteItem>, Parcelable {
     public static final int PREMIUMIZEME = 34;
     public static final int INTERNXT = 35;
     public static final int DRIME = 36;
+    public static final int KDRIVE = 37;
 
     private String name;
     @Deprecated
@@ -146,6 +147,7 @@ public class RemoteItem implements Comparable<RemoteItem>, Parcelable {
             case SHAREFILE:
             case ONEDRIVE:
             case YANDEX:
+            case KDRIVE:
             case AMAZON_DRIVE:
             case GOOGLE_PHOTOS:
             case GOOGLE_DRIVE:
@@ -356,6 +358,8 @@ public class RemoteItem implements Comparable<RemoteItem>, Parcelable {
                 return INTERNXT;
             case "drime":
                 return DRIME;
+            case "kdrive":
+                return KDRIVE;
             default:
                 return -1;
         }
