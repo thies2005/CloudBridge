@@ -505,16 +505,17 @@ public class Rclone {
                 }
             }
 
-            process.waitFor();
-            // For local/alias remotes, exit(6) is not a fatal error.
-            if (process.exitValue() != 0 && (process.exitValue() != 6 || !remote.isRemoteType(RemoteItem.LOCAL, RemoteItem.ALIAS))) {
-                logErrorOutput(process);
+            int exit = process.waitFor();
+            String outputStr = output.toString();
+            boolean acceptedLocalExit = exit == 6 && remote.isRemoteType(RemoteItem.LOCAL, RemoteItem.ALIAS);
+            boolean completedSmbListing = remote.isSmb()
+                    && RcloneDiagnostics.hasCompletedSmbListing(exit, outputStr);
+            if (acceptedLocalExit) diagnostics.remove(process);
+            else logErrorOutput(process);
+            if (exit != 0 && !acceptedLocalExit && !completedSmbListing) {
                 return null;
             }
 
-            if (process.exitValue() == 0) logErrorOutput(process);
-            else diagnostics.remove(process); // Accepted local exit status.
-            String outputStr = output.toString();
             results = new JSONArray(outputStr);
             if (remote.isRemoteType(RemoteItem.INTERNXT)) {
                 ca.pkay.rcloneexplorer.notifications.AppErrorNotificationManager

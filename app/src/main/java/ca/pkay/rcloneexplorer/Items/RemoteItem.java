@@ -194,6 +194,10 @@ public class RemoteItem implements Comparable<RemoteItem>, Parcelable {
         return this.typeReadable;
     }
 
+    public boolean isSmb() {
+        return "smb".equals(this.typeReadable);
+    }
+
     public boolean isCrypt() {
         return this.isCrypt;
     }

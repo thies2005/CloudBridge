@@ -655,8 +655,9 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         if (!remote.hasLinkSupport() || Boolean.FALSE.equals(cachedLinkSupport)) {
             menu.findItem(R.id.action_link).setVisible(false);
         }
-        if (!remote.isRemoteType(RemoteItem.SFTP)) {
-            menu.findItem(R.id.action_go_to).setVisible(false);
+        menuGoTo.setVisible(remote.isRemoteType(RemoteItem.SFTP) || remote.isSmb());
+        if (remote.isSmb()) {
+            menuGoTo.setTitle(R.string.smb_open_share);
         }
         if (!remote.hasSyncSupport()) {
             menu.findItem(R.id.action_sync).setVisible(false);
@@ -684,7 +685,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         if (remote.hasTrashCan()) {
             menuEmptyTrash.setVisible(setVisible);
         }
-        if (remote.isRemoteType(RemoteItem.SFTP)) {
+        if (remote.isRemoteType(RemoteItem.SFTP) || remote.isSmb()) {
             menuGoTo.setVisible(setVisible);
         }
     }
@@ -713,7 +714,11 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
                 showSyncDialog(remote, directoryObject.getCurrentPath());
                 return true;
             case R.id.action_go_to:
-                showSFTPgoToDialog();
+                if (remote.isSmb()) {
+                    showOpenSmbShareDialog();
+                } else {
+                    showSFTPgoToDialog();
+                }
                 return true;
             case android.R.id.home:
                 if (isInMoveMode) {
@@ -774,6 +779,16 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.ok, (dialog, which) -> new EmptyTrashTask().execute())
                 .show();
+    }
+
+    private void showOpenSmbShareDialog() {
+        new InputDialog()
+                .setTitle(R.string.smb_open_share)
+                .setHint(R.string.smb_share_name)
+                .setPositiveButton(R.string.okay_confirmation)
+                .setNegativeButton(R.string.cancel)
+                .setTag("open SMB share")
+                .show(getChildFragmentManager(), "input dialog");
     }
 
     private void showSFTPgoToDialog() {
@@ -1918,6 +1933,17 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     @Override
     public void onPositive(String tag, String input) {
         switch (tag) {
+            case "open SMB share":
+                String share = input.trim();
+                if (share.isEmpty() || share.equals(".") || share.equals("..")
+                        || share.contains("/") || share.contains("\\")) {
+                    Toast.makeText(context, R.string.smb_invalid_share_name, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (getActivity() instanceof MainActivity) {
+                    ((MainActivity) getActivity()).openRemoteAtPath(remote, share);
+                }
+                break;
             case "new dir":
                 if (input.trim().length() == 0) {
                     return;
@@ -2059,6 +2085,14 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             }
             if (fileItems == null) {
                 if (silentFetch) {
+                    return;
+                }
+                View view = getView();
+                if (view != null && remote.isSmb()
+                        && directoryObject.getCurrentPath().equals("//" + remoteName)) {
+                    Snackbar.make(view, R.string.smb_list_shares_failed, Snackbar.LENGTH_LONG)
+                            .setAction(R.string.smb_open_share, v -> showOpenSmbShareDialog())
+                            .show();
                     return;
                 }
                 // UI-021: keep the currently-displayed content rather than blanking the list on a

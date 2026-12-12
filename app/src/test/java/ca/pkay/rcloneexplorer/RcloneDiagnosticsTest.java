@@ -15,4 +15,13 @@ public class RcloneDiagnosticsTest {
         assertFalse(RcloneDiagnostics.isCancellation(1));
         assertFalse(RcloneDiagnostics.isCancellation(0));
     }
+
+    @Test public void acceptsOnlyCompletedSmbListingsAfterTemporaryFailure() {
+        assertTrue(RcloneDiagnostics.hasCompletedSmbListing(5, "[{\"Path\":\"Docs\"}]"));
+        assertTrue(RcloneDiagnostics.hasCompletedSmbListing(5, "[]"));
+        assertFalse(RcloneDiagnostics.hasCompletedSmbListing(5, "["));
+        assertFalse(RcloneDiagnostics.hasCompletedSmbListing(5, "[{\"Path\":\"Docs\"}"));
+        assertFalse(RcloneDiagnostics.hasCompletedSmbListing(1, "[]"));
+        assertFalse(RcloneDiagnostics.hasCompletedSmbListing(143, "[]"));
+    }
 }
