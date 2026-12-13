@@ -130,6 +130,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     private static final String TAG = "FileExplorerFragment";
     private static final String ARG_REMOTE = "remote_param";
     private static final String ARG_INITIAL_PATH = "initial_path_param";
+    private static final String OPEN_SMB_SHARE_DIALOG = "open SMB share";
     private static final String SHARED_PREFS_SORT_ORDER = "ca.pkay.rcexplorer.sort_order";
     private static final int FILE_PICKER_UPLOAD_RESULT = 186;
     private static final int FILE_PICKER_DOWNLOAD_RESULT = 204;
@@ -794,8 +795,8 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
                 .setHint(R.string.smb_share_name)
                 .setPositiveButton(R.string.okay_confirmation)
                 .setNegativeButton(R.string.cancel)
-                .setTag("open SMB share")
-                .show(getChildFragmentManager(), "input dialog");
+                .setTag(OPEN_SMB_SHARE_DIALOG)
+                .show(getChildFragmentManager(), OPEN_SMB_SHARE_DIALOG);
     }
 
     private void showSFTPgoToDialog() {
@@ -1940,7 +1941,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     @Override
     public void onPositive(String tag, String input) {
         switch (tag) {
-            case "open SMB share":
+            case OPEN_SMB_SHARE_DIALOG:
                 String share = input.trim();
                 if (share.isEmpty() || share.equals(".") || share.equals("..")
                         || share.contains("/") || share.contains("\\")) {
@@ -1948,6 +1949,11 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
                     return;
                 }
                 if (getActivity() instanceof MainActivity) {
+                    Fragment dialog = getChildFragmentManager().findFragmentByTag(OPEN_SMB_SHARE_DIALOG);
+                    if (dialog instanceof InputDialog) {
+                        // Remove the dialog before the parent explorer enters the back stack.
+                        ((InputDialog) dialog).dismissNow();
+                    }
                     ((MainActivity) getActivity()).openRemoteAtPath(remote, share);
                 }
                 break;
