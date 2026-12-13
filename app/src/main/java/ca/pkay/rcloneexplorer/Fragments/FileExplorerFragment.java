@@ -1452,8 +1452,9 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         if (fetchDirectoryTask != null) {
             fetchDirectoryTask.cancel(true);
         }
-        breadcrumbView.clearCrumbs();
-        breadcrumbView.setVisibility(View.GONE);
+        if (breadcrumbView != null) {
+            breadcrumbView.hideFor(this);
+        }
         searchBar.setVisibility(View.GONE);
         ((FragmentActivity) context).setTitle(originalToolbarTitle);
         showNavDrawerButtonInToolbar();
