@@ -52,6 +52,8 @@ import ca.pkay.rcloneexplorer.FileComparators;
 import ca.pkay.rcloneexplorer.Items.DirectoryObject;
 import ca.pkay.rcloneexplorer.Items.FileItem;
 import ca.pkay.rcloneexplorer.Items.RemoteItem;
+import ca.pkay.rcloneexplorer.Items.TransferPaths;
+import de.schuelken.cloudbridge.cache.CacheManager;
 import ca.pkay.rcloneexplorer.R;
 import ca.pkay.rcloneexplorer.Rclone;
 import ca.pkay.rcloneexplorer.RecyclerViewAdapters.FileExplorerRecyclerViewAdapter;
@@ -112,8 +114,6 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
     private SharedPreferences.OnSharedPreferenceChangeListener prefChangeListener;
     private final ExecutorService mkdirExecutor = Executors.newSingleThreadExecutor();
 
-    private FolderSelectorCallback mSelectedFolderCallback;
-    private String mInitialPath = "";
 
     /**
      * Mandatory empty constructor for the fragment manager to instantiate the
@@ -122,13 +122,11 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
     public RemoteFolderPickerFragment() {}
 
     @SuppressWarnings("unused")
-    public static RemoteFolderPickerFragment newInstance(RemoteItem remoteItem, FolderSelectorCallback fsc, String initialPath) {
+    public static RemoteFolderPickerFragment newInstance(RemoteItem remoteItem) {
         RemoteFolderPickerFragment fragment = new RemoteFolderPickerFragment();
         Bundle args = new Bundle();
         args.putParcelable(ARG_REMOTE, remoteItem);
         fragment.setArguments(args);
-        fragment.setSelectedFolderCallback(fsc);
-        fragment.setInitialPath(initialPath);
         return fragment;
     }
 
@@ -164,9 +162,7 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
             }
             directoryObject.setPath(path);
             ArrayList<FileItem> savedContent = savedInstanceState.getParcelableArrayList(SAVED_CONTENT);
-            if(null == savedContent){
-                directoryObject.clear();
-            } else {
+            if (savedContent != null) {
                 directoryObject.setContent(savedContent);
             }
 
@@ -186,7 +182,7 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
         sharedPreferences.registerOnSharedPreferenceChangeListener(prefChangeListener);
         wrapFilenames = sharedPreferences.getBoolean(getString(R.string.pref_key_wrap_filenames), true);
 
-        if (goToDefaultSet) {
+        if (goToDefaultSet && remote.isRemoteType(RemoteItem.SFTP)) {
             startAtRoot = sharedPreferences.getBoolean(getString(R.string.pref_key_start_at_root), false);
         }
 
@@ -240,11 +236,9 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
         breadcrumbView.setVisibility(View.VISIBLE);
         // this will be called twice for an unknown reason. Therefore we need to clear the Crumbs.
         breadcrumbView.clearCrumbs();
-        if (!mInitialPath.isEmpty()) {
-            directoryObject.setPath(mInitialPath);
-            breadcrumbView.buildBreadCrumbsFromPath(remote.getDisplayName()+directoryObject.getCurrentPath());
-        } else {
-            breadcrumbView.addCrumb(remote.getDisplayName(), "//");
+        breadcrumbView.addCrumb(remote.getDisplayName(), "//" + remoteName);
+        if (!directoryObject.getCurrentPath().equals("//" + remoteName)) {
+            breadcrumbView.buildBreadCrumbsFromPath(directoryObject.getCurrentPath());
         }
 
         if (savedInstanceState != null && savedInstanceState.getBoolean(SAVED_SEARCH_MODE, false)) {
@@ -252,26 +246,13 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
             searchClicked();
         }
 
-        if(mSelectedFolderCallback != null) {
-            fab.setOnClickListener(v -> {
-                String currentPath = directoryObject.getCurrentPath();
-                String rootPrefix = "//" + remote.getName();
-                String target;
-                if (currentPath == null || currentPath.equals(rootPrefix) || currentPath.equals("//")) {
-                    target = "/";
-                } else {
-                    if (currentPath.startsWith(rootPrefix + "/")) {
-                        currentPath = currentPath.substring(rootPrefix.length() + 1);
-                    }
-                    target = "/" + currentPath;
-                    if (target.startsWith("///")) {
-                        target = target.replace("//", "");
-                    }
-                }
-                mSelectedFolderCallback.selectFolder(target);
-                exitFragment();
-            });
-        }
+        fab.setOnClickListener(v -> {
+            // Preserve the remote root sentinel. Only an absolute SFTP selection means "/".
+            String path = TransferPaths.folderPath(remoteName, directoryObject.getCurrentPath(),
+                    remote.isRemoteType(RemoteItem.SFTP) && startAtRoot);
+            ((FolderSelectorCallback) requireActivity()).selectFolder(path);
+            exitFragment();
+        });
 
         return view;
     }
@@ -337,7 +318,7 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
         pathStack.clear();
         pathStack.push(root);
 
-        int index = 0;
+        int index = path.startsWith("/") ? 1 : 0;
 
         while ((index = path.indexOf("/", index)) > 0) {
             String p = path.substring(0, index);
@@ -403,6 +384,7 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
     public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
         super.onCreateOptionsMenu(menu, inflater);
         inflater.inflate(R.menu.remote_folder_picker_menu, menu);
+        menu.findItem(R.id.action_go_to).setVisible(remote.isRemoteType(RemoteItem.SFTP));
     }
 
     @Override
@@ -437,7 +419,7 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
             if (originalToolbarTitle != null) {
                 activity.setTitle(originalToolbarTitle);
             }
-            FragmentManager fm = activity.getSupportFragmentManager();
+            FragmentManager fm = getParentFragmentManager();
             if (fm.getBackStackEntryCount() > 0) {
                 fm.popBackStack();
             } else {
@@ -566,23 +548,20 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
         if (input.trim().length() == 0) {
             return;
         }
-        String newDir;
-        if (directoryObject.getCurrentPath().equals("//" + remote.getName())) {
-            newDir = input;
-        } else {
-            newDir = directoryObject.getCurrentPath() + "/" + input;
-        }
-        final String dirToCreate = newDir;
+        String parent = directoryObject.getCurrentPath();
+        String folder = TransferPaths.folderPath(remoteName, parent, startAtRoot);
+        String newDir = TransferPaths.destination(remoteName, folder, input);
+        View view = requireView();
+        CacheManager cache = CacheManager.getInstance(requireContext());
         mkdirExecutor.execute(() -> {
-            rclone.makeDirectory(remote, dirToCreate);
-            FragmentActivity activity = getActivity();
-            if (activity != null && isAdded()) {
-                activity.runOnUiThread(() -> {
-                    if (isAdded()) {
-                        onRefresh();
-                    }
-                });
-            }
+            boolean created = rclone.makeDirectory(remote, newDir);
+            if (created) cache.invalidateDirectory(remoteName, parent);
+            view.post(() -> {
+                if (getView() != view) return;
+                if (!created) Toast.makeText(requireContext(), R.string.error_mkdir, Toast.LENGTH_SHORT).show();
+                else if (parent.equals(directoryObject.getCurrentPath())) onRefresh();
+                else directoryObject.removePathFromCache(parent);
+            });
         });
     }
 
@@ -626,9 +605,6 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
     public void onAttach(Context context) {
         super.onAttach(context);
         this.context = context;
-        if (context instanceof FolderSelectorCallback) {
-            mSelectedFolderCallback = (FolderSelectorCallback) context;
-        }
     }
 
     @Override
@@ -762,6 +738,11 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
      */
     @Override
     public void onRootClicked(boolean isSetAsDefault) {
+        if (fetchDirectoryTask != null) fetchDirectoryTask.cancel(true);
+        pathStack.clear();
+        breadcrumbView.clearCrumbs();
+        breadcrumbView.addCrumb(remote.getDisplayName(), "//" + remoteName);
+        recyclerViewAdapter.clear();
         startAtRoot = true;
         directoryObject.clear();
         String path = "//" + remoteName;
@@ -785,6 +766,11 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
      */
     @Override
     public void onHomeClicked(boolean isSetAsDefault) {
+        if (fetchDirectoryTask != null) fetchDirectoryTask.cancel(true);
+        pathStack.clear();
+        breadcrumbView.clearCrumbs();
+        breadcrumbView.addCrumb(remote.getDisplayName(), "//" + remoteName);
+        recyclerViewAdapter.clear();
         startAtRoot = false;
         directoryObject.clear();
         String path = "//" + remoteName;
@@ -801,13 +787,6 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
             editor.putBoolean(getString(R.string.pref_key_go_to_default_set), false);
         }
         editor.apply();
-    }
-
-    public void setInitialPath(String initialPath) {
-        mInitialPath = initialPath;
-    }
-    public void setSelectedFolderCallback(FolderSelectorCallback fsc) {
-        mSelectedFolderCallback = fsc;
     }
 
     /***********************************************************************************************

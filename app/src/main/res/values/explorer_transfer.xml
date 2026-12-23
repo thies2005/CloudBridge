@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="transfer_switch_remote">Choose destination remote</string>
+    <string name="transfer_no_other_remotes">No other remotes are configured.</string>
+    <string name="transfer_conflict">Choose a separate destination. Selected items must have distinct names and cannot contain one another or overlap the destination.</string>
+    <string name="transfer_queue_failed">Could not queue the transfer. Try a shorter path.</string>
+    <string name="transfer_copy_confirmation">From %1$s\nTo %2$s\n\nExisting destination files may be overwritten. Source files will be kept.</string>
+    <string name="transfer_folder_actions">Sync, copy or move</string>
+    <string name="worker_copy_initialtitle">Copying…</string>
+    <string name="worker_copy_cancelled">Copy cancelled</string>
+    <string name="worker_copy_failed">Copy failed</string>
+    <string name="worker_copy_success">Copy complete</string>
+    <string name="worker_copy_message">Copied %1$s</string>
+    <string name="copy_service_notification_title">Copies</string>
+    <string name="copy_service_notification_description">Progress and results for file and folder copies</string>
+    <string name="task_copying_title">Copying %1$s</string>
+    <string name="task_copy_success_title">Copy complete for %1$s</string>
+    <plurals name="task_copy_details">
+        <item quantity="one">Copied %1$d file (%2$s).</item>
+        <item quantity="other">Copied %1$d files (%2$s).</item>
+    </plurals>
+    <string name="task_copy_failed">Copy failed for %1$s.</string>
+    <string name="transfer_failed_rclone">Rclone could not complete the transfer.</string>
+    <string name="transfer_failed_data_change">The network connection changed during the transfer.</string>
+    <string name="transfer_failed_no_unmetered">This transfer requires an unmetered connection.</string>
+    <string name="transfer_failed_no_connection">The network is unavailable.</string>
+</resources>

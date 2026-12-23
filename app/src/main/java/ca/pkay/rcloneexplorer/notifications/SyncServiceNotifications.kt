@@ -8,6 +8,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.preference.PreferenceManager
 import androidx.work.WorkManager
 import ca.pkay.rcloneexplorer.Activities.MainActivity
+import ca.pkay.rcloneexplorer.Items.SyncDirectionObject
 import ca.pkay.rcloneexplorer.R
 import ca.pkay.rcloneexplorer.util.FLog
 import ca.pkay.rcloneexplorer.util.NotificationUtils
@@ -28,6 +29,21 @@ class SyncServiceNotifications(var mContext: Context) {
         const val TAG = "SyncServiceNotifications"
 
     }
+
+    var direction = 0
+
+    private fun label(sync: Int, copy: Int, move: Int): Int = when {
+        SyncDirectionObject.isMove(direction) -> move
+        SyncDirectionObject.isCopy(direction) -> copy
+        else -> sync
+    }
+
+    val failureTitle get() = mContext.getString(label(
+        R.string.operation_failed, R.string.worker_copy_failed, R.string.worker_move_failed))
+    val cancelledTitle get() = mContext.getString(label(
+        R.string.operation_failed_cancelled, R.string.worker_copy_cancelled, R.string.worker_move_cancelled))
+    fun successTitle(title: String) = mContext.getString(label(
+        R.string.operation_success, R.string.task_copy_success_title, R.string.task_move_success_title), title)
 
     private var mReportManager = ReportNotifications(mContext)
 
@@ -77,7 +93,7 @@ class SyncServiceNotifications(var mContext: Context) {
     ) {
         val builder = NotificationCompat.Builder(mContext, CHANNEL_FAIL_ID)
             .setSmallIcon(R.drawable.ic_twotone_cloud_error_24)
-            .setContentTitle(mContext.getString(R.string.operation_failed))
+            .setContentTitle(failureTitle)
             .setContentText(content)
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(content)
@@ -100,7 +116,7 @@ class SyncServiceNotifications(var mContext: Context) {
             showCancelledNotification(content, notificationId, retryAction)
             return
         }
-        var title = mContext.getString(R.string.operation_failed_cancelled)
+        val title = cancelledTitle
         synchronized(ReportNotifications.lock) {
             if (mReportManager.getFailures() == 0) {
                 mReportManager.addToFailureReport(title, content)
@@ -121,7 +137,7 @@ class SyncServiceNotifications(var mContext: Context) {
     ) {
         val builder = NotificationCompat.Builder(mContext, CHANNEL_FAIL_ID)
             .setSmallIcon(R.drawable.ic_twotone_cloud_error_24)
-            .setContentTitle(mContext.getString(R.string.operation_failed_cancelled))
+            .setContentTitle(cancelledTitle)
             .setContentText(content)
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(content)
@@ -161,7 +177,7 @@ class SyncServiceNotifications(var mContext: Context) {
     fun showSuccessNotification(title: String, content: String, notificationId: Int, deleteIntent: PendingIntent? = null) {
         val builder = NotificationCompat.Builder(mContext, CHANNEL_SUCCESS_ID)
             .setSmallIcon(R.drawable.ic_twotone_cloud_done_24)
-            .setContentTitle(mContext.getString(R.string.operation_success, title))
+            .setContentTitle(successTitle(title))
             .setContentText(content)
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
@@ -204,7 +220,7 @@ class SyncServiceNotifications(var mContext: Context) {
         }
 
         val builder = GenericSyncNotification(mContext).updateGenericNotification(
-            mContext.getString(R.string.syncing_service, title),
+            mContext.getString(label(R.string.syncing_service, R.string.task_copying_title, R.string.task_moving_title), title),
             content,
             R.drawable.ic_twotone_rounded_cloud_sync_24,
             bigTextArray,

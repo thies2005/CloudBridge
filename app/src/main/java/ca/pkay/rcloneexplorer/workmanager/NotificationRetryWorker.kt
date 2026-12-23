@@ -24,7 +24,9 @@ class NotificationRetryWorker(context: Context, params: WorkerParameters) : Work
             }
             val taskId = inputData.getLong(SyncWorker.TASK_ID, -1L)
             if (taskId >= 0) {
-                SyncManager(applicationContext).queue(taskId).result.get()
+                // SyncWorker checks the latest direction at execution, including for legacy retries.
+                SyncManager(applicationContext).queueTask(taskId, inputData.getByteArray(SyncWorker.EXPECTED_TASK))
+                    .result.get()
             } else {
                 val retryId = UUID.nameUUIDFromBytes("notification-operation-$origin".toByteArray())
                 if (manager.getWorkInfoById(retryId).get() != null) return Result.success()

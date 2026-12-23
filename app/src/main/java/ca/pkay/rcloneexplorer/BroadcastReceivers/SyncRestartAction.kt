@@ -25,7 +25,7 @@ class SyncRestartAction : BroadcastReceiver() {
         if (payload == null) {
             // Accept saved-sync actions created before the app was updated.
             val taskId = intent.getLongExtra(SyncWorker.EXTRA_TASK_ID, -1L)
-            if (taskId >= 0) SyncManager(context).queue(taskId)
+            if (taskId >= 0) SyncManager(context).queueRetry(taskId)
             return
         }
 

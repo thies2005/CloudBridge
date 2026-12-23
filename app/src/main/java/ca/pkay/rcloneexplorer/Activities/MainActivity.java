@@ -291,8 +291,22 @@ public class MainActivity extends AppCompatActivity
         if (intent.hasExtra(SyncWorker.EXTRA_TASK_ID)) {
             long taskId = intent.getLongExtra(SyncWorker.EXTRA_TASK_ID, -1L);
             if (taskId >= 0) {
-                new SyncManager(getApplicationContext()).queue(taskId);
-                Toast.makeText(this, getString(R.string.shortcut_start_service), Toast.LENGTH_SHORT).show();
+                ca.pkay.rcloneexplorer.Items.Task task;
+                try (ca.pkay.rcloneexplorer.Database.DatabaseHandler db =
+                             new ca.pkay.rcloneexplorer.Database.DatabaseHandler(this)) {
+                    task = db.getTask(taskId);
+                }
+                if (task == null) {
+                    Toast.makeText(this, R.string.taskactivity_task_not_found, Toast.LENGTH_SHORT).show();
+                } else if (ca.pkay.rcloneexplorer.Items.SyncDirectionObject.isMove(task.getDirection())) {
+                    ca.pkay.rcloneexplorer.Activities.TaskActivity.confirmMove(this, task, false, () -> {
+                        new SyncManager(getApplicationContext()).queue(task);
+                        Toast.makeText(this, R.string.task_move_starting, Toast.LENGTH_SHORT).show();
+                    });
+                } else {
+                    new SyncManager(getApplicationContext()).queue(task);
+                    Toast.makeText(this, getString(R.string.shortcut_start_service), Toast.LENGTH_SHORT).show();
+                }
             } else {
                 Toast.makeText(this, getString(R.string.shortcut_missing_id), Toast.LENGTH_SHORT).show();
             }
@@ -777,16 +791,18 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void startRemote(RemoteItem remote, @Nullable String initialPath, boolean addToBackStack) {
-        fragment = FileExplorerFragment.newInstance(remote, initialPath);
+        openExplorer(FileExplorerFragment.newInstance(remote, initialPath), addToBackStack);
+        AppShortcutsHelper.reportAppShortcutUsage(this, remote.getName());
+    }
+
+    public void openExplorer(FileExplorerFragment explorer, boolean addToBackStack) {
+        fragment = explorer;
         FragmentTransaction transaction = getSupportFragmentManager().beginTransaction();
         transaction.replace(R.id.flFragment, fragment, FILE_EXPLORER_FRAGMENT_TAG);
         if (addToBackStack) {
             transaction.addToBackStack(null);
         }
         transaction.commit();
-
-        AppShortcutsHelper.reportAppShortcutUsage(this, remote.getName());
-        //navigationView.getMenu().getItem(0).setChecked(false);
     }
 
     private void startPinnedRemote(RemoteItem remoteItem) {

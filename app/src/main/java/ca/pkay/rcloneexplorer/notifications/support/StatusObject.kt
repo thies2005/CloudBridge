@@ -31,7 +31,8 @@ class StatusObject(var mContext: Context){
      */
     fun isUploadDirection(): Boolean {
         return syncDirection == SyncDirectionObject.SYNC_LOCAL_TO_REMOTE ||
-               syncDirection == SyncDirectionObject.COPY_LOCAL_TO_REMOTE
+               syncDirection == SyncDirectionObject.COPY_LOCAL_TO_REMOTE ||
+               syncDirection == SyncDirectionObject.MOVE_LOCAL_TO_REMOTE
     }
 
     /**
@@ -39,7 +40,8 @@ class StatusObject(var mContext: Context){
      */
     fun isDownloadDirection(): Boolean {
         return syncDirection == SyncDirectionObject.SYNC_REMOTE_TO_LOCAL ||
-               syncDirection == SyncDirectionObject.COPY_REMOTE_TO_LOCAL
+               syncDirection == SyncDirectionObject.COPY_REMOTE_TO_LOCAL ||
+               syncDirection == SyncDirectionObject.MOVE_REMOTE_TO_LOCAL
     }
 
     /**

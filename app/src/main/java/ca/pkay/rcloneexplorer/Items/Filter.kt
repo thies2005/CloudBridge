@@ -17,6 +17,11 @@ data class Filter(var id: Long) {
     }
 
     companion object {
+        // rclone --filter includes unmatched paths by default, even with "+" rules.
+        fun safeForMove(entries: List<FilterEntry>): Boolean =
+            entries.isNotEmpty() && entries.none { it.filter.isBlank() } &&
+                entries.any { it.filterType == FilterEntry.FILTER_EXCLUDE }
+
         var TABLE_NAME = "filter_table"
         var COLUMN_NAME_ID = "filter_id"
         var COLUMN_NAME_TITLE = "filter_title"

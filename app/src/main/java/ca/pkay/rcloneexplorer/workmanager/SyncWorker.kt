@@ -19,6 +19,9 @@ import ca.pkay.rcloneexplorer.BroadcastReceivers.SyncRestartAction
 import ca.pkay.rcloneexplorer.Database.DatabaseHandler
 import ca.pkay.rcloneexplorer.Items.SyncDirectionObject
 import ca.pkay.rcloneexplorer.Items.Task
+import ca.pkay.rcloneexplorer.Items.RemoteItem
+import ca.pkay.rcloneexplorer.Items.TransferPaths
+import ca.pkay.rcloneexplorer.Items.Filter
 import ca.pkay.rcloneexplorer.Log2File
 import ca.pkay.rcloneexplorer.ProcessRegistry
 import ca.pkay.rcloneexplorer.R
@@ -32,6 +35,7 @@ import ca.pkay.rcloneexplorer.util.FLog
 import ca.pkay.rcloneexplorer.util.SyncLog
 import ca.pkay.rcloneexplorer.util.TransferLocks
 import ca.pkay.rcloneexplorer.util.WifiConnectivitiyUtil
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.json.JSONException
 import org.json.JSONObject
@@ -39,6 +43,7 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.io.InterruptedIOException
+import java.security.MessageDigest
 import java.util.Random
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -47,6 +52,25 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
     companion object {
         const val TASK_ID = "TASK_ID"
         const val TASK_EPHEMERAL = "TASK_EPHEMERAL"
+        internal const val EXPECTED_TASK = "EXPECTED_TASK"
+
+        // A fixed-size snapshot avoids exceeding WorkManager's input limit for long paths.
+        // SQLite reads NULL Long columns as 0L; normalize 0L and null while keeping -1L (missing filter) distinct.
+        internal fun taskFingerprint(task: Task, rules: String? = null): ByteArray {
+            val normalized = Task.fromString(Json.encodeToString(task)).apply {
+                filterId = filterId?.takeIf { it != 0L }
+                onFailFollowup = onFailFollowup?.takeIf { it > 0L }
+                onSuccessFollowup = onSuccessFollowup?.takeIf { it > 0L }
+            }
+            return MessageDigest.getInstance("SHA-256").digest(Json.encodeToString(normalized to rules).toByteArray())
+        }
+
+        internal fun canRunSavedTask(task: Task, expected: ByteArray?, rules: String? = null): Boolean {
+            if (expected != null) return expected.contentEquals(taskFingerprint(task, rules))
+            // Legacy requests and notification retries cannot authorize a newly configured Move.
+            return !SyncDirectionObject.isMove(task.direction)
+        }
+
         private const val TAG = "SyncWorker"
 
         //those Extras do not follow the above schema, because they are exposed to external applications
@@ -70,6 +94,18 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
             }
         }
 
+        // A move can change either end before rclone fails or the user cancels it.
+        internal fun remotesToRefresh(task: Task, reason: FAILURE_REASON): List<Pair<String, String>> {
+            val move = SyncDirectionObject.isMove(task.direction)
+            val writesRemote = task.direction == SyncDirectionObject.COPY_REMOTE_TO_REMOTE ||
+                    task.direction == SyncDirectionObject.COPY_LOCAL_TO_REMOTE
+            if (!move && !writesRemote && reason != FAILURE_REASON.NO_FAILURE) return emptyList()
+            val primary = task.remoteId to task.remotePath
+            if (!SyncDirectionObject.isRemoteToRemote(task.direction)) return listOf(primary)
+            val destination = task.remoteId2 to task.remotePath2
+            return if (move) listOf(primary, destination) else listOf(destination)
+        }
+
         internal fun workResult(reason: FAILURE_REASON): Result {
             return if (reason == FAILURE_REASON.NO_FAILURE) Result.success() else Result.failure()
         }
@@ -78,7 +114,7 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
 
 
     internal enum class FAILURE_REASON {
-        NO_FAILURE, NO_UNMETERED, NO_CONNECTION, RCLONE_ERROR, CONNECTIVITY_CHANGED, CANCELLED, NO_TASK, UNSUPPORTED_DIRECTION
+        NO_FAILURE, NO_UNMETERED, NO_CONNECTION, RCLONE_ERROR, CONNECTIVITY_CHANGED, CANCELLED, NO_TASK, UNSUPPORTED_DIRECTION, MISSING_FILTER, UNSAFE_FILTER, TASK_CHANGED, MOVE_INTERRUPTED
     }
 
     // Objects
@@ -97,6 +133,7 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
     private val rcloneProcess = TransferProcess()
     private val statusObject = StatusObject(mContext)
     @Volatile private var failureReason = FAILURE_REASON.NO_FAILURE
+    @Volatile private var moveStarted = false
     private val endNotificationAlreadyPosted = AtomicBoolean()
     private val ongoingNotificationID = Random().nextInt(Int.MAX_VALUE - 1) + 1
 
@@ -114,19 +151,11 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
             return runTask()
         } finally {
             mContext.unregisterReceiver(connectivityChangeBroadcastReceiver)
+            mDatabase.close()
         }
     }
 
     private fun runTask(): Result {
-        updateForegroundNotification(mNotificationManager.updateSyncNotification(
-            mTitle,
-            mTitle,
-            ArrayList(),
-            0,
-            ongoingNotificationID
-        ))
-
-
         var ephemeralTask: Task? = null
 
         if(inputData.keyValueMap.containsKey(TASK_ID)){
@@ -147,7 +176,18 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
 
         if (ephemeralTask != null) {
             mTask = ephemeralTask
-            handleTask()
+            mTitle = mTask.title.ifEmpty { mTask.remotePath }
+            mNotificationManager.direction = mTask.direction
+            // Check and execute the same filter snapshot, even if the editor saves concurrently.
+            val taskFilter = mTask.filterId?.takeIf { it > 0 }?.let { mDatabase.getFilter(it) }
+            when {
+                inputData.keyValueMap.containsKey(TASK_ID) && !canRunSavedTask(mTask,
+                    inputData.getByteArray(EXPECTED_TASK), taskFilter?.getFiltersRaw()) ->
+                    failureReason = FAILURE_REASON.TASK_CHANGED
+                runAttemptCount > 0 && SyncDirectionObject.isMove(mTask.direction) ->
+                    failureReason = FAILURE_REASON.MOVE_INTERRUPTED
+                else -> handleTask(taskFilter)
+            }
             postSync()
         } else {
             failureReason = FAILURE_REASON.NO_TASK
@@ -161,19 +201,22 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
     override fun onStopped() {
         super.onStopped()
         rcloneProcess.stop()
-        SyncLog.info(mContext, mTitle, mContext.getString(R.string.operation_sync_cancelled))
+        SyncLog.info(mContext, mTitle, mNotificationManager.cancelledTitle)
         SyncLog.info(mContext, mTitle, statusObject.toString())
         failureReason = FAILURE_REASON.CANCELLED
         postSync()
     }
 
-    private fun handleTask() {
-        mTitle = mTask.title
+    private fun handleTask(taskFilter: Filter?) {
         mNotificationManager.setCancelId(id)
-
-        if (mTask.title == "") {
-            mTitle = mTask.remotePath
+        val starting = when {
+            SyncDirectionObject.isMove(mTask.direction) -> R.string.task_move_starting
+            SyncDirectionObject.isCopy(mTask.direction) -> R.string.worker_copy_initialtitle
+            else -> R.string.sync_service_notification_startingsync
         }
+        updateForegroundNotification(mNotificationManager.updateSyncNotification(
+            mTitle, getString(starting), ArrayList(), 0, ongoingNotificationID
+        ))
         statusObject.syncDirection = mTask.direction
         if (!isDirectionSupported(mTask.direction)) {
             failureReason = FAILURE_REASON.UNSUPPORTED_DIRECTION
@@ -189,17 +232,26 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
             }
             val transferLocks = TransferLocks.acquire(mContext, "sync")
             try {
-                val taskFilter = if(mTask.filterId != null ) mDatabase.getFilter(mTask.filterId!!) else null;
+                val move = SyncDirectionObject.isMove(mTask.direction)
+                val deleteExcluded = !move && mTask.deleteExcluded
+                // SQLite reads a NULL filter ID as 0. Never silently broaden a filtered move.
                 val taskFilterList = taskFilter?.getFilters() ?: ArrayList()
-                val isCloudToCloud = mTask.direction == SyncDirectionObject.SYNC_REMOTE_TO_REMOTE
-                        || mTask.direction == SyncDirectionObject.COPY_REMOTE_TO_REMOTE
-                val remoteItem2 = if (isCloudToCloud) {
+                if (move && (mTask.filterId ?: 0L) != 0L && !Filter.safeForMove(taskFilterList)) {
+                    failureReason = if (taskFilterList.isEmpty()) FAILURE_REASON.MISSING_FILTER else FAILURE_REASON.UNSAFE_FILTER
+                    return
+                }
+                val remoteItem2 = if (SyncDirectionObject.isRemoteToRemote(mTask.direction)) {
                     mRclone.getRemoteItemFromName(mTask.remoteId2) ?: run {
                         failureReason = FAILURE_REASON.RCLONE_ERROR
                         log("Sync: destination remote is no longer configured")
                         return
                     }
                 } else null
+                if (move && (remoteItem.type != mTask.remoteType ||
+                        (remoteItem2 != null && remoteItem2.type != mTask.remoteType2))) {
+                    failureReason = FAILURE_REASON.TASK_CHANGED
+                    return
+                }
                 if (isStopped) return
                 val processExitCode = rcloneProcess.run(launch = {
                     if (remoteItem2 != null) {
@@ -211,7 +263,7 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
                             mTask.direction,
                             mTask.md5sum,
                             taskFilterList,
-                            mTask.deleteExcluded,
+                            deleteExcluded,
                             mTask.transfers?.toString()
                         )
                     } else {
@@ -222,41 +274,38 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
                             mTask.direction,
                             mTask.md5sum,
                             taskFilterList,
-                            mTask.deleteExcluded,
+                            deleteExcluded,
                             mTask.transfers?.toString()
                         )
                     }
                 }) { process ->
+                    moveStarted = move
                     ProcessRegistry.updateProgress(
                         process,
                         mTitle,
                         0,
                         false,
-                        mContext.getString(R.string.sync_service_notification_startingsync),
+                        getString(starting),
                         "",
                         "",
                         emptyList()
                     )
                     handleSync(process, mTitle)
                 }
-                if (isStopped) {
-                    failureReason = FAILURE_REASON.CANCELLED
-                    return
+                failureReason = if (isStopped) FAILURE_REASON.CANCELLED
+                    else processFailureReason(processExitCode, failureReason)
+                remotesToRefresh(mTask, failureReason).forEach { (remote, path) ->
+                    val target = if (remote == remoteItem.name) remoteItem else remoteItem2
+                    val sftp = target?.isRemoteType(RemoteItem.SFTP) == true
+                    sendUploadFinishedBroadcast(remote, TransferPaths.refreshPath(remote, path, sftp), sftp)
                 }
-                failureReason = processFailureReason(processExitCode, failureReason)
+                if (isStopped) return
                 if (failureReason != FAILURE_REASON.NO_FAILURE) {
                     if (processExitCode == null) {
                         log("Sync: rclone process did not return an exit code")
                     } else {
                         log("Sync: rclone process failed with exit code $processExitCode")
                     }
-                    return
-                }
-                if (isCloudToCloud) {
-                    // Refresh any open FileExplorer on the destination remote so copied content appears.
-                    sendUploadFinishedBroadcast(mTask.remoteId2, mTask.remotePath2)
-                } else {
-                    sendUploadFinishedBroadcast(remoteItem.name, mTask.remotePath)
                 }
             } finally {
                 transferLocks?.release()
@@ -270,11 +319,16 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
                direction == SyncDirectionObject.COPY_LOCAL_TO_REMOTE ||
                direction == SyncDirectionObject.COPY_REMOTE_TO_LOCAL ||
                direction == SyncDirectionObject.SYNC_REMOTE_TO_REMOTE ||
-               direction == SyncDirectionObject.COPY_REMOTE_TO_REMOTE
+               direction == SyncDirectionObject.COPY_REMOTE_TO_REMOTE ||
+               SyncDirectionObject.isMove(direction)
     }
 
     private fun handleSync(localProcessReference: Process, title: String): Int? {
-        SyncLog.info(mContext, mTitle, mContext.getString(R.string.operation_start_sync))
+        SyncLog.info(mContext, mTitle, getString(when {
+            moveStarted -> R.string.task_move_starting
+            SyncDirectionObject.isCopy(mTask.direction) -> R.string.worker_copy_initialtitle
+            else -> R.string.operation_start_sync
+        }))
         var exitCode: Int? = null
         try {
             try {
@@ -341,8 +395,9 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
             return
         }
 
-        val notificationId = System.currentTimeMillis().toInt()
+        val notificationId = Random().nextInt()
 
+        val transfer = SyncDirectionObject.isMove(mTask.direction) || SyncDirectionObject.isCopy(mTask.direction)
         var content = mContext.getString(R.string.operation_failed_unknown, mTitle)
         when (if (isStopped) FAILURE_REASON.CANCELLED else failureReason) {
             FAILURE_REASON.NO_FAILURE -> {
@@ -354,38 +409,63 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
                 showCancelledNotification(notificationId)
                 return
             }
+            FAILURE_REASON.TASK_CHANGED, FAILURE_REASON.MOVE_INTERRUPTED -> {
+                // Skipping a stale request must not launch its newly configured failure task.
+                val message = if (failureReason == FAILURE_REASON.TASK_CHANGED) R.string.task_changed
+                    else R.string.task_move_interrupted
+                showFailNotification(notificationId, getString(message))
+                return
+            }
             FAILURE_REASON.NO_TASK -> {
                 content = getString(R.string.operation_failed_notask)
             }
             FAILURE_REASON.CONNECTIVITY_CHANGED -> {
-                content = mContext.getString(R.string.operation_failed_data_change, mTitle)
+                content = if (transfer) getString(R.string.transfer_failed_data_change)
+                    else mContext.getString(R.string.operation_failed_data_change, mTitle)
             }
             FAILURE_REASON.NO_UNMETERED -> {
-                content = mContext.getString(R.string.operation_failed_no_unmetered, mTitle)
+                content = if (transfer) getString(R.string.transfer_failed_no_unmetered)
+                    else mContext.getString(R.string.operation_failed_no_unmetered, mTitle)
             }
             FAILURE_REASON.NO_CONNECTION -> {
-                content = mContext.getString(R.string.operation_failed_no_connection, mTitle)
+                content = if (transfer) getString(R.string.transfer_failed_no_connection)
+                    else mContext.getString(R.string.operation_failed_no_connection, mTitle)
             }
             FAILURE_REASON.RCLONE_ERROR -> {
-                content = mContext.getString(R.string.operation_failed_unknown_rclone_error, mTitle)
+                val message = when {
+                    SyncDirectionObject.isMove(mTask.direction) -> R.string.task_move_failed
+                    SyncDirectionObject.isCopy(mTask.direction) -> R.string.task_copy_failed
+                    else -> R.string.operation_failed_unknown_rclone_error
+                }
+                content = mContext.getString(message, mTitle)
+            }
+            FAILURE_REASON.MISSING_FILTER, FAILURE_REASON.UNSAFE_FILTER -> {
+                val message = if (failureReason == FAILURE_REASON.MISSING_FILTER) R.string.task_move_filter_missing
+                    else R.string.task_move_filter_unsafe
+                showFailNotification(notificationId, getString(message))
+                return
             }
             FAILURE_REASON.UNSUPPORTED_DIRECTION -> {
                 content = mContext.getString(R.string.operation_failed_unsupported_direction, mTitle)
             }
         }
         followupTask(mTask.onFailFollowup)
-        showFailNotification(notificationId, content)
+        showFailNotification(notificationId, withMoveWarning(content))
+    }
+
+    private fun withMoveWarning(content: String): String {
+        return if (moveStarted) "$content\n${getString(R.string.task_move_partial)}" else content
     }
 
     private fun retryAction(notificationId: Int): PendingIntent? {
-        if (mTask.id == -1L) return null
+        if (mTask.id == -1L || failureReason == FAILURE_REASON.TASK_CHANGED || SyncDirectionObject.isMove(mTask.direction)) return null
         return SyncRestartAction.pendingIntent(mContext, id, inputData, notificationId)
     }
 
     private fun showCancelledNotification(notificationId: Int) {
-        SyncLog.info(mContext, mTitle, mContext.getString(R.string.operation_failed_cancelled))
+        SyncLog.info(mContext, mTitle, withMoveWarning(mNotificationManager.cancelledTitle))
         mNotificationManager.showCancelledNotificationOrReport(
-            mTitle,
+            withMoveWarning(mTitle),
             notificationId,
             retryAction(notificationId)
         )
@@ -406,12 +486,19 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
         Est. Speed: ${statusObject.getEstimatedAverageSpeed()}
         Avg. Speed: ${statusObject.getLastItemAverageSpeed()}
                         """.trimIndent()
-        SyncLog.info(mContext, mContext.getString(R.string.operation_success, mTitle), message)
+        SyncLog.info(mContext, mNotificationManager.successTitle(mTitle), message)
     }
 
     // this is currently only a useless mapper. It is supposed to keep this worker in sync with the ephemeral one.
     // when they are merged eventually, this can be easily extracted.
     private fun generateSuccessMessage(statusObject: StatusObject): String {
+        // rclone can remove a matching source without reporting any transferred bytes.
+        if (SyncDirectionObject.isMove(mTask.direction)) return getString(R.string.task_move_completed)
+        if (SyncDirectionObject.isCopy(mTask.direction)) {
+            val count = statusObject.getTotalTransfers()
+            if (count == 0) return getString(R.string.operation_success_description_zero)
+            return mContext.resources.getQuantityString(R.plurals.task_copy_details, count, count, statusObject.getTotalSize())
+        }
         var message = mContext.resources.getQuantityString(
                 R.plurals.operation_success_description,
                 statusObject.getTotalTransfers(),
@@ -450,7 +537,7 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
                         """.trimIndent()
         }
 
-        var notifyTitle = mContext.getString(R.string.operation_failed)
+        var notifyTitle = mNotificationManager.failureTitle
         if (wasCancelled) {
             notifyTitle = mContext.getString(R.string.operation_failed_cancelled)
         }
@@ -509,12 +596,15 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
 
     }
 
-    private fun sendUploadFinishedBroadcast(remote: String, path: String?) {
+    private fun sendUploadFinishedBroadcast(remote: String, path: String, sftp: Boolean) {
         de.schuelken.cloudbridge.cache.CacheManager.getInstance(mContext).invalidateDirectory(remote, path)
         val intent = Intent()
         intent.action = getString(R.string.background_service_broadcast)
         intent.putExtra(getString(R.string.background_service_broadcast_data_remote), remote)
         intent.putExtra(getString(R.string.background_service_broadcast_data_path), path)
+        if (!sftp && !path.startsWith("/")) {
+            intent.putExtra(getString(R.string.background_service_broadcast_data_path2), "/$path")
+        }
         LocalBroadcastManager.getInstance(mContext).sendBroadcast(intent)
     }
 
@@ -570,7 +660,7 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
         }
 
     private fun followupTask(followUpTaskID: Long?) {
-        if (followUpTaskID == null || followUpTaskID == -1L) {
+        if (followUpTaskID == null || followUpTaskID <= 0L) {
             return
         }
         Thread.sleep(1000)

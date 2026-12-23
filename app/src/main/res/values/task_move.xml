@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sync_direction_move_local_remote">Move local to remote</string>
+    <string name="sync_direction_move_remote_local">Move remote to local</string>
+    <string name="sync_direction_move_remote_remote">Move remote to remote</string>
+    <string name="description_sync_direction_move_toremote">Move files to the remote and remove them from this device after transfer. Existing remote files may be overwritten.</string>
+    <string name="description_sync_direction_move_tolocal">Move files to this device and remove them from the remote after transfer. Existing local files may be overwritten.</string>
+    <string name="description_sync_direction_move_remotetoremote">Move files to the destination remote and remove them from the source remote after transfer. Existing destination files may be overwritten.</string>
+    <string name="task_move_save_title">Save move task?</string>
+    <string name="task_move_start_title">Move files now?</string>
+    <string name="task_move_confirmation">From %1$s\nTo %2$s\n\nFiles are removed from the source once transferred or found to match at the destination. Existing destination files may be overwritten. Stopping a move will not undo completed transfers. Check that the two locations are separate, even if they have different remote names.</string>
+    <string name="task_move_recurring_warning">This applies every time the task runs, including scheduled runs and follow-up tasks. Automatic runs will proceed without further confirmation.</string>
+    <string name="task_move_overlap">Choose separate folders. The source and destination cannot be the same folder or contain one another.</string>
+    <string name="task_move_filter_missing">Move stopped because the saved filter is missing or empty. Edit the task to choose a filter.</string>
+    <string name="task_move_starting">Starting move…</string>
+    <string name="task_move_failed">Move failed for %1$s.</string>
+    <string name="task_move_partial">Some files may already have moved. Check both folders before retrying.</string>
+    <string name="task_move_completed">Move completed.</string>
+    <string name="task_moving_title">Moving %1$s</string>
+    <string name="task_move_success_title">Move complete for %1$s</string>
+    <string name="task_move_filter_removed">The previous filter is no longer selected. Saving will move all files in the source folder.</string>
+    <string name="task_changed">The task changed after it was queued. Review the current settings before starting it again.</string>
+    <string name="task_move_interrupted">The move was interrupted. Check both folders before starting it again.</string>
+    <string name="task_filter_in_use">A saved task still uses this filter. Remove it from the task before deleting it.</string>
+    <string name="task_move_filter_unsafe">Move requires nonempty filter patterns and at least one Exclude rule. Include rules alone also move unmatched files. To move only matches, end with an Exclude rule for **.</string>
+    <string name="task_move_filter_edit">Saved move tasks use this filter. Changing it can remove additional files from the source on the next run, including scheduled runs. Save these rules?</string>
+</resources>

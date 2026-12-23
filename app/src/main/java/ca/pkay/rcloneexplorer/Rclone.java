@@ -66,6 +66,7 @@ import ca.pkay.rcloneexplorer.Items.FileItem;
 import ca.pkay.rcloneexplorer.Items.FilterEntry;
 import ca.pkay.rcloneexplorer.Items.RemoteItem;
 import ca.pkay.rcloneexplorer.Items.SyncDirectionObject;
+import ca.pkay.rcloneexplorer.Items.TransferPaths;
 import ca.pkay.rcloneexplorer.notifications.support.StatusObject;
 import ca.pkay.rcloneexplorer.rclone.Provider;
 import ca.pkay.rcloneexplorer.util.FLog;
@@ -1526,26 +1527,28 @@ public class Rclone {
 
     public Process sync(RemoteItem remoteItem, String localPath, String remotePath, int syncDirection, boolean useMD5Sum, ArrayList<FilterEntry> filters, boolean deleteExcluded, String transfersOverride) {
         // Cloud-to-cloud directions require a second remote; route to the dedicated overload.
-        if (syncDirection == SyncDirectionObject.SYNC_REMOTE_TO_REMOTE
-                || syncDirection == SyncDirectionObject.COPY_REMOTE_TO_REMOTE) {
+        if (SyncDirectionObject.isRemoteToRemote(syncDirection)) {
             return null;
         }
         return syncLocalRemote(remoteItem, localPath, remotePath, syncDirection, useMD5Sum, filters, deleteExcluded, transfersOverride);
     }
 
     /**
-     * Cloud-to-cloud sync/copy between two remotes. The primary {@code remoteItem/remotePath} pair is
+     * Cloud-to-cloud transfer between two remotes. The primary {@code remoteItem/remotePath} pair is
      * the source; {@code remoteItem2/remotePath2} is the destination. rclone performs a server-side
      * copy when the backend pair supports it, otherwise data streams through this device's rclone
      * process.
      */
     public Process sync(RemoteItem remoteItem, String remotePath, RemoteItem remoteItem2, String remotePath2, int syncDirection, boolean useMD5Sum, ArrayList<FilterEntry> filters, boolean deleteExcluded, String transfersOverride) {
-        if (syncDirection != SyncDirectionObject.SYNC_REMOTE_TO_REMOTE
-                && syncDirection != SyncDirectionObject.COPY_REMOTE_TO_REMOTE) {
+        if (remoteItem == null || remoteItem2 == null) {
             return null;
         }
-        if (remoteItem == null || remoteItem2 == null
-                || !Importer.isSafeRemoteName(remoteItem.getName())
+        String op = remoteTransferOperation(syncDirection, remoteItem.getName(), remotePath, remoteItem2.getName(), remotePath2);
+        if (op == null) {
+            FLog.e(TAG, "Remote transfer rejected: invalid direction or overlapping move paths");
+            return null;
+        }
+        if (!Importer.isSafeRemoteName(remoteItem.getName())
                 || !Importer.isSafeRemoteName(remoteItem2.getName())
                 || isRemoteTargetingAppDataDir(remoteItem, remotePath)
                 || isRemoteTargetingAppDataDir(remoteItem2, remotePath2)) {
@@ -1554,21 +1557,38 @@ public class Rclone {
         }
         String srcSection = buildRemoteSection(remoteItem, remotePath, context);
         String dstSection = buildRemoteSection(remoteItem2, remotePath2, context);
-        String op = (syncDirection == SyncDirectionObject.SYNC_REMOTE_TO_REMOTE) ? "sync" : "copy";
+        if (SyncDirectionObject.isMove(syncDirection) && (remotePath.isEmpty() || remotePath2.isEmpty()
+                || !separateTransferPaths(srcSection, dstSection))) return null;
+        return startFileTransfer(op, syncOptions(syncDirection, getTransfers(transfersOverride),
+                useMD5Sum, filters, deleteExcluded), srcSection, dstSection, remoteItem, remoteItem2);
+    }
 
-        ArrayList<String> defaultParameter = new ArrayList<>(Arrays.asList("--transfers", getTransfers(transfersOverride), "--stats=1s", "--stats-log-level", "NOTICE", "--use-json-log"));
+    @Nullable
+    static String remoteTransferOperation(int direction, String remote, String path, String remote2, String path2) {
+        return switch (direction) {
+            case SyncDirectionObject.SYNC_REMOTE_TO_REMOTE -> "sync";
+            case SyncDirectionObject.COPY_REMOTE_TO_REMOTE -> "copy";
+            case SyncDirectionObject.MOVE_REMOTE_TO_REMOTE ->
+                    remote.equals(remote2) && TransferPaths.overlaps(path, path2) ? null : "move";
+            default -> null;
+        };
+    }
+
+    static List<String> syncOptions(int direction, String transfers, boolean useMD5Sum,
+                                    List<FilterEntry> filters, boolean deleteExcluded) {
+        ArrayList<String> options = new ArrayList<>(Arrays.asList("--transfers", transfers,
+                "--stats=1s", "--stats-log-level", "NOTICE", "--use-json-log"));
         if (useMD5Sum) {
-            defaultParameter.add("--checksum");
+            options.add("--checksum");
         }
-        if (deleteExcluded) {
-            defaultParameter.add("--delete-excluded");
+        if (deleteExcluded && !SyncDirectionObject.isMove(direction)) {
+            options.add("--delete-excluded");
         }
         for (FilterEntry filter : filters) {
-            defaultParameter.add("--filter");
-            defaultParameter.add((filter.filterType == FilterEntry.FILTER_INCLUDE ? "+ " : "- ") + filter.filter);
+            options.add("--filter");
+            options.add((filter.filterType == FilterEntry.FILTER_INCLUDE ? "+ " : "- ") + filter.filter);
         }
-
-        return startFileTransfer(op, defaultParameter, srcSection, dstSection, remoteItem, remoteItem2);
+        return options;
     }
 
     @Nullable
@@ -1593,21 +1613,11 @@ public class Rclone {
         }
         String remoteSection = buildRemoteSection(remoteItem, remotePath, context);
 
-        ArrayList<String> defaultParameter = new ArrayList<>(Arrays.asList("--transfers", getTransfers(transfersOverride), "--stats=1s", "--stats-log-level", "NOTICE", "--use-json-log"));
-
-        if(useMD5Sum){
-            defaultParameter.add("--checksum");
-        }
-        if(deleteExcluded){
-            defaultParameter.add("--delete-excluded");
-        }
-
-        for (FilterEntry filter : filters) {
-            defaultParameter.add("--filter");
-            defaultParameter.add((filter.filterType == FilterEntry.FILTER_INCLUDE ? "+ " : "- ") + filter.filter);
-        }
-
+        List<String> defaultParameter = syncOptions(syncDirection, getTransfers(transfersOverride),
+                useMD5Sum, filters, deleteExcluded);
         localPath = encodePath(localPath);
+        if (SyncDirectionObject.isMove(syncDirection) && (remotePath.isEmpty()
+                || !separateTransferPaths(localPath, remoteSection))) return null;
 
         return switch (syncDirection) {
             case SyncDirectionObject.SYNC_LOCAL_TO_REMOTE ->
@@ -1618,6 +1628,10 @@ public class Rclone {
                     startFileTransfer("copy", defaultParameter, localPath, remoteSection, null, remoteItem);
             case SyncDirectionObject.COPY_REMOTE_TO_LOCAL ->
                     startFileTransfer("copy", defaultParameter, remoteSection, localPath, remoteItem, null);
+            case SyncDirectionObject.MOVE_LOCAL_TO_REMOTE ->
+                    startFileTransfer("move", defaultParameter, localPath, remoteSection, null, remoteItem);
+            case SyncDirectionObject.MOVE_REMOTE_TO_LOCAL ->
+                    startFileTransfer("move", defaultParameter, remoteSection, localPath, remoteItem, null);
             default -> null;
         };
     }
@@ -1867,23 +1881,44 @@ public class Rclone {
         return true;
     }
 
-    public Process moveTo(RemoteItem remote, FileItem moveItem, String newLocation) {
-        String remoteName = remote.getName();
-        String oldFilePath;
-        String newFilePath;
-        String localRemotePath;
+    public TransferPaths.Selection transferSelection() {
+        return new TransferPaths.Selection(getCachedRemotesConfig());
+    }
 
-        if (remote.isRemoteType(RemoteItem.LOCAL) && (!remote.isAlias() && !remote.isCrypt() && !remote.isCache())) {
-            localRemotePath = getLocalRemotePathPrefix(remote, context) + "/";
-        } else {
-            localRemotePath = "";
+    public boolean separateTransferPaths(String source, String destination) {
+        TransferPaths.Selection paths = transferSelection();
+        return paths.add(source) && paths.add(destination);
+    }
+
+    private boolean matchesConfiguredRemote(RemoteItem queued) {
+        RemoteItem current = getRemoteItemFromName(queued.getName());
+        return current != null && java.util.Objects.equals(current.getTypeReadable(), queued.getTypeReadable())
+                && current.isAlias() == queued.isAlias() && current.isCache() == queued.isCache()
+                && current.isCrypt() == queued.isCrypt() && current.isPathAlias() == queued.isPathAlias();
+    }
+
+    @Nullable
+    public Process transferItem(RemoteItem source, RemoteItem destination, FileItem item,
+                                String folder, boolean copy) {
+        if (!TransferPaths.validItem(item.getPath(), item.getName())
+                || !matchesConfiguredRemote(source)
+                || (destination != source && !matchesConfiguredRemote(destination))) return null;
+        String target = TransferPaths.destination(destination.getName(), folder, item.getName());
+        if (!Importer.isSafeRemoteName(source.getName()) || !Importer.isSafeRemoteName(destination.getName())
+                || isRemoteTargetingAppDataDir(source, item.getPath())
+                || isRemoteTargetingAppDataDir(destination, target)) return null;
+        String from = buildRemoteSection(source, item.getPath(), context);
+        String to = buildRemoteSection(destination, target, context);
+        if (!separateTransferPaths(from, to)) return null;
+        List<String> options = new ArrayList<>(Arrays.asList("--transfers", getTransfers(),
+                "--stats=1s", "--stats-log-level", "NOTICE", "--use-json-log"));
+        String operation = copy ? "copyto" : "moveto";
+        if (item.isDir()) {
+            // copyto/moveto do not recreate empty directories on a streamed transfer.
+            operation = copy ? "copy" : "move";
+            options.add("--create-empty-src-dirs");
         }
-
-        oldFilePath = remoteName + ":" + localRemotePath + moveItem.getPath();
-        newFilePath = (newLocation.compareTo("//" + remoteName) == 0) ? remoteName + ":" + localRemotePath + moveItem.getName() : remoteName + ":" + localRemotePath + newLocation + "/" + moveItem.getName();
-        return startFileTransfer("moveto",
-                Arrays.asList("--stats=1s", "--stats-log-level", "NOTICE", "--use-json-log"),
-                oldFilePath, newFilePath, remote, remote);
+        return startFileTransfer(operation, options, from, to, source, destination);
     }
 
     public Boolean moveTo(RemoteItem remote, String oldFile, String newFile) {

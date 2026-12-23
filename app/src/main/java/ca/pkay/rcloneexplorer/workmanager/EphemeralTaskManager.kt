@@ -191,24 +191,31 @@ class EphemeralTaskManager(private var mContext: Context) {
             }
         }
 
-        fun queueMove(
+        fun queueTransfers(
             context: Context,
-            remote: RemoteItem,
-            currentPath: String,
-            file: FileItem,
-            readablePath: String
+            destination: RemoteItem,
+            folder: String,
+            copy: Boolean,
+            items: List<FileItem>
         ) {
-
-            MoveWorkerNotification(context).generateChannels()
-
-            val data = Data.Builder()
-            data.putString(EphemeralWorker.EPHEMERAL_TYPE, Type.MOVE.name)
-            addRemoteItemToData(EphemeralWorker.REMOTE, remote, data)
-
-            addFileItemToData(EphemeralWorker.MOVE_FILE, file, data)
-            data.putString(EphemeralWorker.MOVE_TARGETPATH, currentPath)
-            data.putString(EphemeralWorker.MOVE_SOURCEPATH, readablePath)
-            EphemeralTaskManager(context).work(data.build(), EPHEMERAL_WORK_TAG)
+            MoveWorkerNotification(context, copy).generateChannels()
+            // Build every request first. A WorkManager size error must not queue half a selection.
+            val requests = items.map { file ->
+                val origin = requireNotNull(file.remote)
+                val data = Data.Builder()
+                data.putString(EphemeralWorker.EPHEMERAL_TYPE, if (copy) Type.COPY.name else Type.MOVE.name)
+                addRemoteItemToData(EphemeralWorker.REMOTE, origin, data)
+                if (destination.name != origin.name) {
+                    addRemoteItemToData(EphemeralWorker.TARGET_REMOTE, destination, data)
+                }
+                addFileItemToData(EphemeralWorker.MOVE_FILE, file, data)
+                data.putString(EphemeralWorker.MOVE_TARGETPATH, folder)
+                val parent = file.path.substringBeforeLast('/', "").ifEmpty { "//${origin.name}" }
+                data.putString(EphemeralWorker.MOVE_SOURCEPATH, parent)
+                OneTimeWorkRequestBuilder<EphemeralWorker>()
+                    .setInputData(data.build()).addTag(EPHEMERAL_WORK_TAG).build()
+            }
+            WorkManager.getInstance(context).enqueue(requests)
         }
 
         /**

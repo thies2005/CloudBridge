@@ -33,7 +33,7 @@
                 android:minWidth="48dp"
                 android:minHeight="48dp"
                 android:layout_gravity="center_vertical"
-                android:background="?selectableItemBackgroundBorderless"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:clickable="true"
                 android:contentDescription="@string/new_folder"
                 android:focusable="true"
@@ -44,6 +44,20 @@
                 android:src="@drawable/ic_create_new_folder"
                 app:tint="?attr/colorOnTertiary" />
 
+
+            <ImageView
+                android:id="@+id/switch_remote"
+                android:visibility="gone"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_gravity="center_vertical"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:contentDescription="@string/transfer_switch_remote"
+                android:focusable="true"
+                android:padding="12dp"
+                android:src="@drawable/ic_cloud"
+                app:tint="?attr/colorOnTertiary" />
 
             <View
                 android:layout_width="0dp"
@@ -57,7 +71,7 @@
                 android:minWidth="48dp"
                 android:minHeight="48dp"
                 android:layout_gravity="center_vertical"
-                android:background="?selectableItemBackgroundBorderless"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:clickable="true"
                 android:focusable="true"
                 android:paddingStart="12dp"
@@ -74,7 +88,7 @@
                 android:minWidth="48dp"
                 android:minHeight="48dp"
                 android:layout_gravity="center_vertical"
-                android:background="?selectableItemBackgroundBorderless"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:clickable="true"
                 android:focusable="true"
                 android:paddingStart="12dp"

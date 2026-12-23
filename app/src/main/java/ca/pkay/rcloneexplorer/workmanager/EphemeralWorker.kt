@@ -66,6 +66,7 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
         const val DELETE_STAGED_UPLOAD = "DELETE_STAGED_UPLOAD"
         const val UPLOAD_TARGETPATH = "UPLOAD_TARGETPATH"
 
+        const val TARGET_REMOTE = "TARGET_REMOTE"
         const val MOVE_FILE = "MOVE_FILE"
         const val MOVE_TARGETPATH = "MOVE_TARGETPATH"
         const val MOVE_SOURCEPATH = "MOVE_SOURCEPATH"
@@ -147,6 +148,12 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                 return Result.failure()
             }
 
+            // Older same-remote moves have no separate destination parcel.
+            val destination = if (inputData.keyValueMap.containsKey(TARGET_REMOTE)) {
+                getRemoteitemFromParcel(TARGET_REMOTE) ?: return Result.failure()
+            } else remoteItem
+
+            mNotificationManager?.setCancelId(id)
             // The title and the first foreground promotion need the notification manager, which
             // is still null earlier. Promoting here keeps short-lived jobs (deletes!) in the
             // foreground instead of losing their slot to the background job time limit.
@@ -159,7 +166,11 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                 ongoingNotificationID
             ))
 
-            mNotificationManager?.setCancelId(id)
+            // An interrupted move may already have consumed the original paths.
+            if (type == Type.MOVE && runAttemptCount > 0) {
+                showFailNotification(Random.nextInt(), transferOutcome(getString(R.string.task_move_interrupted)))
+                return Result.failure()
+            }
             if(preconditionsMet()) {
                 // do not instantiate rclone when you dont want it to run.
                 // It will immediately run!
@@ -194,19 +205,15 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                             file
                         ) }
                     }
-                    Type.MOVE -> {
+                    Type.COPY, Type.MOVE -> {
                         val target = inputData.getString(MOVE_TARGETPATH)
-                        val fileItem = getFileitemFromParcel(MOVE_FILE)
-
-                        if(fileItem == null){
-                            log("$MOVE_FILE: No valid target was passed!")
+                        if (target == null || !inputData.keyValueMap.containsKey(MOVE_FILE)) {
+                            log("$MOVE_FILE: Missing source or destination")
                             return Result.failure()
                         }
-
-                        sPendingProcesses.add { Rclone(mContext).moveTo(
-                            remoteItem,
-                            fileItem,
-                            target
+                        val fileItem = getFileitemFromParcel(MOVE_FILE)
+                        sPendingProcesses.add { Rclone(mContext).transferItem(
+                            remoteItem, destination, fileItem, target, type == Type.COPY
                         ) }
                     }
                     Type.DELETE -> {
@@ -261,7 +268,17 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
             // Operations can partially change a directory even if rclone later fails or is stopped.
             when (type) {
                 Type.UPLOAD -> sendUploadFinishedBroadcast(remoteItem.name, inputData.getString(UPLOAD_TARGETPATH))
-                Type.MOVE -> sendUploadFinishedBroadcast(remoteItem.name, inputData.getString(MOVE_TARGETPATH), inputData.getString(MOVE_SOURCEPATH))
+                Type.COPY, Type.MOVE -> {
+                    val target = inputData.getString(MOVE_TARGETPATH)
+                    val targetFolder = if (target == "/") "//${destination.name}" else target
+                    val sourceFolder = if (type == Type.MOVE) inputData.getString(MOVE_SOURCEPATH) else null
+                    if (destination.name == remoteItem.name) {
+                        sendUploadFinishedBroadcast(destination.name, targetFolder, sourceFolder)
+                    } else {
+                        sendUploadFinishedBroadcast(destination.name, targetFolder)
+                        if (sourceFolder != null) sendUploadFinishedBroadcast(remoteItem.name, sourceFolder)
+                    }
+                }
                 Type.DELETE -> sendUploadFinishedBroadcast(remoteItem.name, inputData.getString(DELETE_PATH))
                 else -> Unit
             }
@@ -335,7 +352,7 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
             Type.DOWNLOAD -> DownloadWorkerNotification(mContext)
             Type.UPLOAD -> UploadWorkerNotification(mContext)
             Type.DELETE -> DeleteWorkerNotification(mContext)
-            Type.MOVE -> MoveWorkerNotification(mContext)
+            Type.COPY, Type.MOVE -> MoveWorkerNotification(mContext, type == Type.COPY)
         }
     }
 
@@ -441,8 +458,10 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
             return
         }
 
-        val notificationId = System.currentTimeMillis().toInt()
+        val notificationId = Random.nextInt()
 
+        val type = inputData.getString(EPHEMERAL_TYPE)
+        val transfer = type == Type.COPY.name || type == Type.MOVE.name
         var content = mContext.getString(R.string.operation_failed_unknown, mTitle)
         when (if (isStopped) FAILURE_REASON.CANCELLED else failureReason) {
             FAILURE_REASON.NO_FAILURE -> {
@@ -457,19 +476,34 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                 content = getString(R.string.operation_failed_notask)
             }
             FAILURE_REASON.CONNECTIVITY_CHANGED -> {
-                content = mContext.getString(R.string.operation_failed_data_change, mTitle)
+                content = if (transfer) getString(R.string.transfer_failed_data_change)
+                    else mContext.getString(R.string.operation_failed_data_change, mTitle)
             }
             FAILURE_REASON.NO_UNMETERED -> {
-                content = mContext.getString(R.string.operation_failed_no_unmetered, mTitle)
+                content = if (transfer) getString(R.string.transfer_failed_no_unmetered)
+                    else mContext.getString(R.string.operation_failed_no_unmetered, mTitle)
             }
             FAILURE_REASON.NO_CONNECTION -> {
-                content = mContext.getString(R.string.operation_failed_no_connection, mTitle)
+                content = if (transfer) getString(R.string.transfer_failed_no_connection)
+                    else mContext.getString(R.string.operation_failed_no_connection, mTitle)
             }
             FAILURE_REASON.RCLONE_ERROR -> {
-                content = mContext.getString(R.string.operation_failed_unknown_rclone_error, mTitle)
+                content = if (transfer) getString(R.string.transfer_failed_rclone)
+                    else mContext.getString(R.string.operation_failed_unknown_rclone_error, mTitle)
             }
         }
-        showFailNotification(notificationId, content)
+        showFailNotification(notificationId, transferOutcome(content))
+    }
+
+    private fun transferOutcome(content: String): String {
+        val type = inputData.getString(EPHEMERAL_TYPE)
+        if (type != Type.MOVE.name && type != Type.COPY.name) return content
+        if (!inputData.keyValueMap.containsKey(MOVE_FILE)) return content
+        val path = getFileitemFromParcel(MOVE_FILE).path
+        val warning = if (type == Type.MOVE.name && (isStopped || failureReason == FAILURE_REASON.RCLONE_ERROR ||
+                failureReason == FAILURE_REASON.CONNECTIVITY_CHANGED))
+            "\n${getString(R.string.task_move_partial)}" else ""
+        return "$path\n$content$warning"
     }
 
     private fun retryAction(notificationId: Int): PendingIntent? {
@@ -489,7 +523,7 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
         // generic "Sync was cancelled" that was shown for every worker type.
         mNotificationManager?.showCancelledNotification(
             mTitle,
-            mTitle,
+            transferOutcome(mTitle),
             notificationId,
             retryAction(notificationId)
         )
@@ -707,7 +741,7 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                         false,
                         false)
             }
-            Type.MOVE -> {
+            Type.COPY, Type.MOVE -> {
                 getFileitemFromParcel(MOVE_FILE)
             }
             Type.DELETE -> {

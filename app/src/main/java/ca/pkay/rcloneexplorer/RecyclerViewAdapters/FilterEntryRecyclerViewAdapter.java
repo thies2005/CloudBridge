@@ -65,9 +65,8 @@ public class FilterEntryRecyclerViewAdapter extends RecyclerView.Adapter<FilterE
 
         ArrayAdapter<String> spinnerAdapter = new ArrayAdapter<>(holder.itemView.getContext(),
                 android.R.layout.simple_list_item_1, new String[]{ context.getString(R.string.filter_entry_filtertype_include), context.getString(R.string.filter_entry_filtertype_exclude) });
-        holder.filterTypeSpinner.setChoices(spinnerAdapter);
-        // Restore the stored type without firing the write-back listener, then attach it.
         holder.filterTypeSpinner.setOnChoiceChanged(null);
+        holder.filterTypeSpinner.setChoices(spinnerAdapter);
         holder.filterTypeSpinner.selectPosition(selectedFilterEntry.filterType);
         holder.filterTypeSpinner.setOnChoiceChanged(pos -> {
             selectedFilterEntry.filterType = pos;

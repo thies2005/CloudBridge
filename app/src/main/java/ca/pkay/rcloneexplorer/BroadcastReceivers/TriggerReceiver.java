@@ -34,10 +34,9 @@ public class TriggerReceiver extends BroadcastReceiver {
             final Context appContext = context.getApplicationContext();
             final PendingResult pendingResult = goAsync();
             EXECUTOR.execute(() -> {
-                try {
-                    DatabaseHandler dbHandler = new DatabaseHandler(appContext);
+                try (DatabaseHandler dbHandler = new DatabaseHandler(appContext)) {
                     Trigger trigger = dbHandler.getTrigger(triggerId);
-                    if (trigger == null) {
+                    if (trigger == null || !trigger.isEnabled() || trigger.getTriggerTarget() < 0) {
                         return;
                     }
                     if (TriggerService.shouldRunToday(trigger)) {

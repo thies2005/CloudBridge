@@ -32,6 +32,7 @@ import android.view.animation.Animation;
 import android.view.animation.AnimationUtils;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -48,6 +49,8 @@ import androidx.core.content.FileProvider;
 import androidx.core.content.res.ResourcesCompat;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
+import androidx.lifecycle.ViewModel;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 import androidx.preference.PreferenceManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -71,6 +74,7 @@ import java.util.Map;
 import java.util.Stack;
 
 import ca.pkay.rcloneexplorer.Activities.MainActivity;
+import ca.pkay.rcloneexplorer.Activities.TaskActivity;
 import ca.pkay.rcloneexplorer.BuildConfig;
 import ca.pkay.rcloneexplorer.Dialogs.Dialogs;
 import ca.pkay.rcloneexplorer.Dialogs.FilePropertiesDialog;
@@ -88,6 +92,7 @@ import ca.pkay.rcloneexplorer.Items.FileItem;
 import ca.pkay.rcloneexplorer.Items.RemoteItem;
 import ca.pkay.rcloneexplorer.Items.SyncDirectionObject;
 import ca.pkay.rcloneexplorer.Items.Task;
+import ca.pkay.rcloneexplorer.Items.TransferPaths;
 import ca.pkay.rcloneexplorer.ProcessRegistry;
 import ca.pkay.rcloneexplorer.R;
 import ca.pkay.rcloneexplorer.Rclone;
@@ -135,6 +140,8 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     private static final int FILE_PICKER_UPLOAD_RESULT = 186;
     private static final int FILE_PICKER_DOWNLOAD_RESULT = 204;
     private static final int FILE_PICKER_SYNC_RESULT = 45;
+    private static final String SAVED_COPY_MODE = "copy_mode";
+    private static final String LARGE_SELECTION = "large_selection";
     private final String SAVED_PATH = "ca.pkay.rcexplorer.FILE_EXPLORER_FRAG_SAVED_PATH";
     private final String SAVED_CONTENT = "ca.pkay.rcexplorer.FILE_EXPLORER_FRAG_SAVED_CONTENT";
     private final String SAVED_SEARCH_MODE = "ca.pkay.rcexplorer.FILE_EXPLORER_FRAG_SEARCH_MODE";
@@ -156,6 +163,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     private Stack<String> pathStack;
     private Map<String, Integer> directoryPosition;
     private DirectoryObject directoryObject;
+    private boolean copyMode;
     private List<FileItem> moveList;
     private String moveStartPath;
     private List<FileItem> downloadList;
@@ -175,6 +183,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     private int sortOrder;
     private boolean isInMoveMode;
     private SpeedDialView fab;
+    private MenuItem menuSync;
     private MenuItem menuSelectAll;
     private MenuItem menuGoTo;
     private MenuItem menuLink;
@@ -293,9 +302,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             }
             directoryObject.setPath(path);
             ArrayList<FileItem> savedContent = savedInstanceState.getParcelableArrayList(SAVED_CONTENT);
-            if(null == savedContent){
-                directoryObject.clear();
-            } else {
+            if (savedContent != null) {
                 directoryObject.setContent(savedContent);
             }
 
@@ -320,7 +327,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         sharedPreferences.registerOnSharedPreferenceChangeListener(prefChangeListener);
         wrapFilenames = sharedPreferences.getBoolean(getString(R.string.pref_key_wrap_filenames), true);
 
-        if (goToDefaultSet) {
+        if (goToDefaultSet && remote.isRemoteType(RemoteItem.SFTP)) {
             startAtRoot = sharedPreferences.getBoolean(getString(R.string.pref_key_start_at_root), false);
         }
 
@@ -532,6 +539,11 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         fetchDirectoryTask = new FetchDirectoryContent(true).execute();
     }
 
+    // Oversized selections can survive rotation in memory, but must never exceed Binder limits.
+    public static class LargeSelection extends ViewModel {
+        List<FileItem> items;
+    }
+
     @Override
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
@@ -552,8 +564,9 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         if (recyclerViewAdapter.isInSelectMode()) {
             outState.putParcelableArrayList(SAVED_SELECTED_ITEMS, new ArrayList<>(recyclerViewAdapter.getSelectedItems()));
         }
-        if (isInMoveMode) {
+        if ((isInMoveMode || (moveList != null && !moveList.isEmpty())) && moveList != null) {
             outState.putBoolean(SAVED_IS_IN_MOVE_MODE, true);
+            outState.putBoolean(SAVED_COPY_MODE, copyMode);
             outState.putParcelableArrayList(SAVED_SELECTED_ITEMS, new ArrayList<>(moveList));
         }
         if (downloadList != null && !downloadList.isEmpty()) {
@@ -570,6 +583,12 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         }
         if (LargeParcel.calculateBundleSize(outState) > 250 * 1024) {
             outState.remove(SAVED_CONTENT);
+            if (outState.containsKey(SAVED_SELECTED_ITEMS) && LargeParcel.calculateBundleSize(outState) > 250 * 1024) {
+                new ViewModelProvider(this).get(LargeSelection.class).items =
+                        outState.getParcelableArrayList(SAVED_SELECTED_ITEMS);
+                outState.remove(SAVED_SELECTED_ITEMS);
+                outState.putBoolean(LARGE_SELECTION, true);
+            }
         }
     }
 
@@ -579,25 +598,26 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     public void onViewStateRestored(@Nullable Bundle savedInstanceState) {
         super.onViewStateRestored(savedInstanceState);
         if (savedInstanceState == null) {
+            if (moveList != null) showTransferPicker();
             return;
         }
 
         List<FileItem> selectedItems = savedInstanceState.getParcelableArrayList(SAVED_SELECTED_ITEMS);
+        if (savedInstanceState.getBoolean(LARGE_SELECTION)) {
+            LargeSelection retained = new ViewModelProvider(this).get(LargeSelection.class);
+            selectedItems = retained.items;
+            retained.items = null;
+        }
         boolean moveMode = savedInstanceState.getBoolean(SAVED_IS_IN_MOVE_MODE, false);
         if (selectedItems != null && !selectedItems.isEmpty() && !moveMode) {
             recyclerViewAdapter.setSelectedItems(selectedItems);
             handleFilesSelected();
         }
 
-        if (moveMode) {
-            isInMoveMode = true;
-            moveList = savedInstanceState.getParcelableArrayList(SAVED_SELECTED_ITEMS);
-            recyclerViewAdapter.setMoveMode(true);
-            ((FragmentActivity) context).setTitle(getString(R.string.select_destination));
-            ((FragmentActivity) context).findViewById(R.id.move_bar).setVisibility(View.VISIBLE);
-            fab.hide();
-            fab.setVisibility(View.INVISIBLE);
-            setFabBehaviour(false);
+        if (moveMode && selectedItems != null && !selectedItems.isEmpty()) {
+            moveList = selectedItems;
+            copyMode = savedInstanceState.getBoolean(SAVED_COPY_MODE);
+            showTransferPicker();
         }
         downloadList = savedInstanceState.getParcelableArrayList(SAVED_DOWNLOAD_LIST);
         moveStartPath = savedInstanceState.getString(SAVED_MOVE_START_PATH);
@@ -643,7 +663,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             pathStack.push(root);
         }
 
-        int index = 0;
+        int index = path.startsWith("/") ? 1 : 0;
 
         while ((index = path.indexOf("/", index)) > 0) {
             String p = path.substring(0, index);
@@ -720,16 +740,28 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             }
             downloadList.clear();
         } else if (requestCode == FILE_PICKER_SYNC_RESULT && resultCode == FragmentActivity.RESULT_OK) {
-            String path = data.getStringExtra(FilePicker.FILE_PICKER_RESULT);
+            String path = data != null ? data.getStringExtra(FilePicker.FILE_PICKER_RESULT) : null;
             RemoteItem targetRemote = syncTargetRemote != null ? syncTargetRemote : remote;
             syncTargetRemote = null;
+            if (path == null || syncRemotePath == null) {
+                return;
+            }
 
             Task ephemeralTask = new Task(-1);
             ephemeralTask.setRemoteId(targetRemote.getName());
+            ephemeralTask.setRemoteType(targetRemote.getType());
             ephemeralTask.setLocalPath(path);
             ephemeralTask.setDirection(syncDirection);
             ephemeralTask.setRemotePath(syncRemotePath);
-            (new SyncManager(this.context)).queueEphemeral(ephemeralTask);
+            if (SyncDirectionObject.isMove(syncDirection)) {
+                if (!rclone.separateTransferPaths(path, Rclone.buildRemoteSection(targetRemote, syncRemotePath, context))) {
+                    Toast.makeText(context, R.string.task_move_overlap, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                TaskActivity.confirmMove(context, ephemeralTask, false, () -> queueQuickTransfer(ephemeralTask));
+            } else {
+                queueQuickTransfer(ephemeralTask);
+            }
 
         } else if (requestCode == STREAMING_INTENT_RESULT) {
             Intent serveIntent = new Intent(getContext(), StreamingService.class);
@@ -741,6 +773,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
         super.onCreateOptionsMenu(menu, inflater);
         inflater.inflate(R.menu.file_explorer_folder_menu, menu);
+        menuSync = menu.findItem(R.id.action_sync);
         menuSelectAll = menu.findItem(R.id.action_select_all);
         menuGoTo = menu.findItem(R.id.action_go_to);
         menuLink = menu.findItem(R.id.action_link);
@@ -772,6 +805,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             return;
         }
 
+        menuSync.setVisible(setVisible && remote.hasSyncSupport());
         menuHttpServe.setVisible(setVisible);
         if (!setVisible && isInMoveMode) {
             menuSelectAll.setVisible(false);
@@ -785,7 +819,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             menuEmptyTrash.setVisible(setVisible);
         }
         if (remote.isRemoteType(RemoteItem.SFTP) || remote.isDirectSmb()) {
-            menuGoTo.setVisible(setVisible);
+            menuGoTo.setVisible(setVisible || isInMoveMode);
         }
     }
 
@@ -1216,7 +1250,10 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             downloadFiles();
         });
 
-        view.findViewById(R.id.file_move).setOnClickListener(v -> moveFiles(recyclerViewAdapter.getSelectedItems()));
+        view.findViewById(R.id.file_copy).setOnClickListener(v -> transferFiles(recyclerViewAdapter.getSelectedItems(), true));
+        view.findViewById(R.id.file_move).setOnClickListener(v -> transferFiles(recyclerViewAdapter.getSelectedItems(), false));
+        view.findViewById(R.id.switch_remote).setVisibility(View.VISIBLE);
+        view.findViewById(R.id.switch_remote).setOnClickListener(v -> chooseDestinationRemote());
 
         view.findViewById(R.id.file_rename).setOnClickListener(v -> {
             renameItem = recyclerViewAdapter.getSelectedItems().get(0);
@@ -1400,7 +1437,9 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         });
     }
 
-    private void cancelMoveClicked() {
+    private void finishTransferPicker() {
+        moveList = null;
+        searchButton.setVisibility(View.VISIBLE);
         setTitle();
         recyclerViewAdapter.setMoveMode(false);
         isInMoveMode = false;
@@ -1411,7 +1450,10 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         showNavDrawerButtonInToolbar();
         setOptionsMenuVisibility(true);
         recyclerViewAdapter.refreshData();
+    }
 
+    private void cancelMoveClicked() {
+        finishTransferPicker();
         if (moveStartPath != null && !moveStartPath.equals(directoryObject.getCurrentPath())) {
             if (fetchDirectoryTask != null) {
                 fetchDirectoryTask.cancel(true);
@@ -1430,41 +1472,106 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             if (!moveStartPath.equals("//" + remoteName)) {
                 breadcrumbView.buildBreadCrumbsFromPath(directoryObject.getCurrentPath());
             }
-            moveStartPath = null;
         }
+        moveStartPath = null;
+    }
+
+    private static String remoteLabel(RemoteItem item, String path) {
+        return item.getName() + ":" + (path.equals("//" + item.getName()) ? "" : path);
+    }
+
+    private void chooseDestinationRemote() {
+        List<RemoteItem> choices = RemoteItem.prepareDisplay(context, rclone.getRemotes());
+        for (int i = choices.size() - 1; i >= 0; i--) {
+            if (choices.get(i).getName().equals(remoteName)) choices.remove(i);
+        }
+        if (choices.isEmpty()) {
+            Toast.makeText(context, R.string.transfer_no_other_remotes, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] names = new String[choices.size()];
+        for (int i = 0; i < names.length; i++) names[i] = choices.get(i).getDisplayName();
+        new MaterialAlertDialogBuilder(context, R.style.RoundedCornersDialog)
+                .setTitle(R.string.transfer_switch_remote)
+                .setItems(names, (dialog, which) -> {
+                    openTransferDestination(choices.get(which), null);
+                })
+                .show();
+    }
+
+    private void openTransferDestination(RemoteItem target, @Nullable String path) {
+        FileExplorerFragment picker = newInstance(target, path);
+        picker.moveList = moveList;
+        picker.copyMode = copyMode;
+        cancelMoveClicked();
+        // This fragment misses worker broadcasts while the destination is open.
+        if (!copyMode || target.getName().equals(remoteName)) {
+            if (fetchDirectoryTask != null) fetchDirectoryTask.cancel(true);
+            String current = directoryObject.getCurrentPath();
+            directoryObject.clear();
+            directoryObject.setPath(current);
+        }
+        ((MainActivity) requireActivity()).openExplorer(picker, true);
     }
 
     private void moveLocationSelected() {
-        setTitle();
-        hideMoveBar();
-        fab.show();
-        fab.setVisibility(View.VISIBLE);
-        setFabBehaviour(true);
-        setOptionsMenuVisibility(true);
-        recyclerViewAdapter.setMoveMode(false);
-        recyclerViewAdapter.refreshData();
-        isInMoveMode = false;
-        showNavDrawerButtonInToolbar();
-        if (moveList.size() < 1) {
-            Toast.makeText(context, getString(R.string.error_moving_file), Toast.LENGTH_SHORT).show();
-            moveList.clear();
-            moveStartPath = null;
-            return;
+        if (moveList == null || moveList.isEmpty()) return;
+        String current = directoryObject.getCurrentPath();
+        boolean sftpRoot = remote.isRemoteType(RemoteItem.SFTP) && startAtRoot;
+        String folder = TransferPaths.folderPath(remoteName, current, sftpRoot);
+        List<FileItem> items = moveList;
+        View action = requireView().findViewById(R.id.select_move);
+        action.setEnabled(false);
+        Context appContext = context.getApplicationContext();
+        // Config lookup and canonical path checks can require disk I/O for each local item.
+        searchExecutor.execute(() -> {
+            boolean valid = validSelection(items, folder, appContext);
+            searchDebounceHandler.post(() -> {
+                action.setEnabled(true);
+                if (!isResumed() || items != moveList || !current.equals(directoryObject.getCurrentPath())
+                        || !folder.equals(TransferPaths.folderPath(remoteName, current,
+                                remote.isRemoteType(RemoteItem.SFTP) && startAtRoot))) return;
+                if (valid) confirmTransfer(folder);
+                else Toast.makeText(context, R.string.transfer_conflict, Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private boolean validSelection(List<FileItem> items, String folder, Context appContext) {
+        TransferPaths.Selection selection = rclone.transferSelection();
+        for (FileItem item : items) {
+            if (item.getRemote() == null || !TransferPaths.validItem(item.getPath(), item.getName())
+                    || !selection.add(Rclone.buildRemoteSection(item.getRemote(), item.getPath(), appContext))
+                    || !selection.add(Rclone.buildRemoteSection(remote,
+                            TransferPaths.destination(remoteName, folder, item.getName()), appContext))) return false;
         }
-        String oldPath = moveList.get(0).getPath();
-        int index = oldPath.lastIndexOf(moveList.get(0).getName());
-        String path2;
-        if (index > 0) {
-            path2 = moveList.get(0).getPath().substring(0, index - 1);
-        } else {
-            path2 = "//" + remoteName;
-        }
-        for (FileItem moveItem : moveList) {
-            EphemeralTaskManager.Companion.queueMove(this.context, remote, directoryObject.getCurrentPath(), moveItem, path2);
-        }
-        Toast.makeText(context, getString(R.string.moving_info), Toast.LENGTH_SHORT).show();
-        moveList.clear();
-        moveStartPath = null;
+        return true;
+    }
+
+    private void confirmTransfer(String folder) {
+        FileItem first = moveList.get(0);
+        String source = moveList.size() == 1 ? remoteLabel(first.getRemote(), first.getPath())
+                : moveList.size() + " " + getString(R.string.selected);
+        int action = copyMode ? R.string.copy : R.string.move;
+        new MaterialAlertDialogBuilder(context, R.style.RoundedCornersDialog)
+                .setTitle(action)
+                .setMessage(getString(copyMode ? R.string.transfer_copy_confirmation : R.string.task_move_confirmation,
+                        source, remoteLabel(remote, folder)))
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(action, (dialog, which) -> {
+                    try {
+                        EphemeralTaskManager.Companion.queueTransfers(context, remote, folder, copyMode, moveList);
+                    } catch (IllegalStateException e) {
+                        FLog.e(TAG, "Cannot queue transfer", e);
+                        Toast.makeText(context, R.string.transfer_queue_failed, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Toast.makeText(context, copyMode ? R.string.worker_copy_initialtitle : R.string.moving_info,
+                            Toast.LENGTH_SHORT).show();
+                    finishTransferPicker();
+                    moveStartPath = null;
+                })
+                .show();
     }
 
     private void showCancelButtonInToolbar() {
@@ -1585,6 +1692,10 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             fab.close(true);
             return true;
         } else if (pathStack.isEmpty()) {
+            if (isInMoveMode) {
+                cancelMoveClicked();
+                return true;
+            }
             return false;
         }
         if (!isInMoveMode && !recyclerViewAdapter.isInSelectMode()) {
@@ -1745,7 +1856,6 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
 
     private void showFileMenu(View view, final FileItem fileItem) {
         final RemoteItem targetRemote = resolveItemRemote(fileItem);
-        final boolean isSameRemote = targetRemote.getName().equals(remoteName);
         PopupMenu popupMenu = new PopupMenu(context, view);
         popupMenu.getMenuInflater().inflate(R.menu.file_explorer_menu, popupMenu.getMenu());
         androidx.core.view.MenuCompat.setGroupDividerEnabled(popupMenu.getMenu(), true);
@@ -1792,8 +1902,9 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
                     downloadList.add(fileItem);
                     downloadFiles();
                     break;
+                case R.id.action_copy:
                 case R.id.action_move:
-                    moveFiles(Collections.singletonList(fileItem));
+                    transferFiles(Collections.singletonList(fileItem), item.getItemId() == R.id.action_copy);
                     break;
                 case R.id.action_rename:
                     renameItem = fileItem;
@@ -1818,10 +1929,6 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             popupMenu.getMenu().findItem(R.id.action_open_as).setVisible(false);
         } else {
             popupMenu.getMenu().findItem(R.id.action_sync).setVisible(false);
-        }
-        if (!isSameRemote) {
-            // Move destination picker only browses the currently open remote.
-            popupMenu.getMenu().findItem(R.id.action_move).setVisible(false);
         }
         if (!targetRemote.hasSyncSupport()) {
             // TODO: remove once destination sync is added.
@@ -1886,23 +1993,35 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         }
     }
 
+    private void queueQuickTransfer(Task task) {
+        try {
+            new SyncManager(context).queueEphemeral(task);
+        } catch (IllegalStateException e) {
+            FLog.e(TAG, "Cannot queue folder transfer", e);
+            Toast.makeText(context, R.string.transfer_queue_failed, Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void showSyncDialog(RemoteItem targetRemote, String path) {
         syncTargetRemote = targetRemote != null ? targetRemote : remote;
-        syncRemotePath = path;
+        syncRemotePath = TransferPaths.folderPath(syncTargetRemote.getName(), path,
+                syncTargetRemote.isRemoteType(RemoteItem.SFTP) && startAtRoot);
 
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(context, R.style.RoundedCornersDialog);
 
-        String[] options = getResources().getStringArray(R.array.sync_direction_options);
-        builder.setTitle(R.string.select_sync_direction);
+        int[] directions = {
+                SyncDirectionObject.SYNC_LOCAL_TO_REMOTE, SyncDirectionObject.SYNC_REMOTE_TO_LOCAL,
+                SyncDirectionObject.COPY_LOCAL_TO_REMOTE, SyncDirectionObject.COPY_REMOTE_TO_LOCAL,
+                SyncDirectionObject.MOVE_LOCAL_TO_REMOTE, SyncDirectionObject.MOVE_REMOTE_TO_LOCAL
+        };
+        String[] allOptions = SyncDirectionObject.getOptionsArray(context);
+        String[] options = new String[directions.length];
+        for (int i = 0; i < directions.length; i++) {
+            options[i] = allOptions[SyncDirectionObject.spinnerPositionForDirection(directions[i])];
+        }
+        builder.setTitle(R.string.transfer_folder_actions);
         builder.setItems(options, (dialog, which) -> {
-            int value = which+1;
-            switch (value){
-                case SyncDirectionObject.SYNC_REMOTE_TO_LOCAL: syncDirection = SyncDirectionObject.SYNC_REMOTE_TO_LOCAL; break;
-                case SyncDirectionObject.COPY_LOCAL_TO_REMOTE: syncDirection = SyncDirectionObject.COPY_LOCAL_TO_REMOTE; break;
-                case SyncDirectionObject.COPY_REMOTE_TO_LOCAL: syncDirection = SyncDirectionObject.COPY_REMOTE_TO_LOCAL; break;
-                default: syncDirection = SyncDirectionObject.SYNC_LOCAL_TO_REMOTE; break;
-            }
-
+            syncDirection = directions[which];
             Intent intent = new Intent(context, FilePicker.class);
             intent.putExtra(FilePicker.FILE_PICKER_PICK_DESTINATION_TYPE, true);
             startActivityForResult(intent, FILE_PICKER_SYNC_RESULT);
@@ -2009,24 +2128,26 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         startActivityForResult(intent, FILE_PICKER_DOWNLOAD_RESULT);
     }
 
-    private void moveFiles(List<FileItem> moveItems) {
-        if (moveItems.size() < 1) {
-            return;
-        }
-        for (FileItem item : moveItems) {
-            if (!resolveItemRemote(item).getName().equals(remoteName)) {
-                Toast.makeText(context, getString(R.string.error_moving_file), Toast.LENGTH_SHORT).show();
-                return;
-            }
-        }
+    private void transferFiles(List<FileItem> items, boolean copy) {
+        if (items.isEmpty()) return;
         moveStartPath = directoryObject.getCurrentPath();
-        moveList = new ArrayList<>(moveItems);
+        moveList = new ArrayList<>(items);
+        copyMode = copy;
         recyclerViewAdapter.cancelSelection();
+        if (isSearchMode) searchClicked();
+        showTransferPicker();
+    }
+
+    private void showTransferPicker() {
+        searchButton.setVisibility(View.GONE);
+        TextView action = requireView().findViewById(R.id.select_move);
+        action.setEnabled(true);
+        action.setText(copyMode ? R.string.copy : R.string.move);
         recyclerViewAdapter.setMoveMode(true);
         isInMoveMode = true;
         showCancelButtonInToolbar();
         ((FragmentActivity) context).setTitle(getString(R.string.select_destination));
-        ((FragmentActivity) context).findViewById(R.id.move_bar).setVisibility(View.VISIBLE);
+        requireView().findViewById(R.id.move_bar).setVisibility(View.VISIBLE);
         setOptionsMenuVisibility(false);
         fab.hide();
         fab.setVisibility(View.INVISIBLE);
@@ -2065,19 +2186,16 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
                         // Remove the dialog before the parent explorer enters the back stack.
                         ((InputDialog) dialog).dismissNow();
                     }
-                    ((MainActivity) getActivity()).openRemoteAtPath(remote, share);
+                    if (isInMoveMode) openTransferDestination(remote, share);
+                    else ((MainActivity) getActivity()).openRemoteAtPath(remote, share);
                 }
                 break;
             case "new dir":
                 if (input.trim().length() == 0) {
                     return;
                 }
-                String newDir;
-                if (directoryObject.getCurrentPath().equals("//" + remoteName)) {
-                    newDir = input;
-                } else {
-                    newDir = directoryObject.getCurrentPath() + "/" + input;
-                }
+                String folder = TransferPaths.folderPath(remoteName, directoryObject.getCurrentPath(), startAtRoot);
+                String newDir = TransferPaths.destination(remoteName, folder, input);
                 new MakeDirectoryTask().execute(newDir);
                 break;
             case "rename file":
@@ -2109,6 +2227,11 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
      */
     @Override
     public void onRootClicked(boolean isSetAsDefault) {
+        if (fetchDirectoryTask != null) fetchDirectoryTask.cancel(true);
+        pathStack.clear();
+        breadcrumbView.clearCrumbs();
+        breadcrumbView.addCrumb(remote.getDisplayName(), "//" + remoteName);
+        recyclerViewAdapter.clear();
         startAtRoot = true;
         directoryObject.clear();
         String path = "//" + remoteName;
@@ -2132,6 +2255,11 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
      */
     @Override
     public void onHomeClicked(boolean isSetAsDefault) {
+        if (fetchDirectoryTask != null) fetchDirectoryTask.cancel(true);
+        pathStack.clear();
+        breadcrumbView.clearCrumbs();
+        breadcrumbView.addCrumb(remote.getDisplayName(), "//" + remoteName);
+        recyclerViewAdapter.clear();
         startAtRoot = false;
         directoryObject.clear();
         String path = "//" + remoteName;
@@ -2232,7 +2360,10 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
                 searchDirContent(searchString);
             } else {
                 if (recyclerViewAdapter != null) {
-                    if (silentFetch) {
+                    if (recyclerViewAdapter.isInSelectMode() && !silentFetch) {
+                        // Oversized listings are reloaded after rotation with the selection already restored.
+                        recyclerViewAdapter.updateSortedData(directoryObject.getDirectoryContent());
+                    } else if (silentFetch) {
                         recyclerViewAdapter.updateData(directoryObject.getDirectoryContent());
                     } else {
                         recyclerViewAdapter.newData(directoryObject.getDirectoryContent());

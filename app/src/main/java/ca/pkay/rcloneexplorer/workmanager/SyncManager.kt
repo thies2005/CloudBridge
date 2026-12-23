@@ -8,6 +8,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkRequest
 import androidx.work.BackoffPolicy
 import androidx.work.WorkInfo
+import ca.pkay.rcloneexplorer.Database.DatabaseHandler
 import ca.pkay.rcloneexplorer.Items.Task
 import ca.pkay.rcloneexplorer.Items.Trigger
 import java.util.Random
@@ -24,10 +25,19 @@ class SyncManager(private var mContext: Context) {
     }
 
     fun queue(task: Task) {
-        queue(task.id)
+        queueTask(task.id, snapshot(task))
     }
 
-    fun queue(taskID: Long) = queueTask(taskID, ExistingWorkPolicy.KEEP)
+    private fun snapshot(task: Task): ByteArray {
+        val rules = task.filterId?.takeIf { it > 0 }?.let { DatabaseHandler(mContext).use { db -> db.getFilter(it) } }
+        return SyncWorker.taskFingerprint(task, rules?.getFiltersRaw())
+    }
+
+    private fun snapshot(taskID: Long) = DatabaseHandler(mContext).use { it.getTask(taskID) }?.let { snapshot(it) }
+
+    fun queue(taskID: Long) = queueTask(taskID, snapshot(taskID))
+
+    fun queueRetry(taskID: Long) = queueTask(taskID)
 
     fun queueFollowup(taskID: Long) {
         // Called by a worker: record the current generation so duplicate requests can be
@@ -35,10 +45,11 @@ class SyncManager(private var mContext: Context) {
         val manager = WorkManager.getInstance(mContext)
         val current = manager.getWorkInfosForUniqueWork("task-$taskID").get()
         if (current.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }) return
+        val data = Data.Builder().putLong(SyncWorker.TASK_ID, taskID)
+            .putStringArray(FollowupWorker.KNOWN_WORK_IDS, current.map { it.id.toString() }.toTypedArray())
+        snapshot(taskID)?.let { data.putByteArray(SyncWorker.EXPECTED_TASK, it) }
         val request = OneTimeWorkRequestBuilder<FollowupWorker>()
-            .setInputData(Data.Builder().putLong(SyncWorker.TASK_ID, taskID)
-                .putStringArray(FollowupWorker.KNOWN_WORK_IDS, current.map { it.id.toString() }.toTypedArray())
-                .build())
+            .setInputData(data.build())
             .addTag(taskID.toString())
             .addTag(SYNC_WORK_TAG)
             .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
@@ -46,16 +57,17 @@ class SyncManager(private var mContext: Context) {
         manager.enqueueUniqueWork("task-followup-$taskID", ExistingWorkPolicy.APPEND_OR_REPLACE, request).result.get()
     }
 
-    private fun queueTask(taskID: Long, policy: ExistingWorkPolicy): androidx.work.Operation {
+    internal fun queueTask(taskID: Long, expectedTask: ByteArray? = null): androidx.work.Operation {
         val uploadWorkRequest = OneTimeWorkRequestBuilder<SyncWorker>()
 
         val data = Data.Builder()
         data.putLong(SyncWorker.TASK_ID, taskID)
+        if (expectedTask != null) data.putByteArray(SyncWorker.EXPECTED_TASK, expectedTask)
 
         uploadWorkRequest.setInputData(data.build())
         uploadWorkRequest.addTag(taskID.toString())
         uploadWorkRequest.addTag(SYNC_WORK_TAG)
-        return WorkManager.getInstance(mContext).enqueueUniqueWork("task-$taskID", policy, uploadWorkRequest.build())
+        return WorkManager.getInstance(mContext).enqueueUniqueWork("task-$taskID", ExistingWorkPolicy.KEEP, uploadWorkRequest.build())
     }
 
     fun queueEphemeral(task: Task) {

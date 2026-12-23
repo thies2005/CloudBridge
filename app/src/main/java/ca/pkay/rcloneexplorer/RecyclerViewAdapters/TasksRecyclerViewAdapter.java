@@ -78,17 +78,19 @@ public class TasksRecyclerViewAdapter extends RecyclerView.Adapter<TasksRecycler
         holder.to.setText(this.context.getString(R.string.task_item_label_to));
         holder.from.setText(this.context.getString(R.string.task_item_label_from));
 
-        if(direction == SyncDirectionObject.SYNC_LOCAL_TO_REMOTE || direction == SyncDirectionObject.COPY_LOCAL_TO_REMOTE){
+        if (direction == SyncDirectionObject.SYNC_LOCAL_TO_REMOTE || direction == SyncDirectionObject.COPY_LOCAL_TO_REMOTE
+                || direction == SyncDirectionObject.MOVE_LOCAL_TO_REMOTE) {
             holder.fromPath.setText(selectedTask.getLocalPath());
             holder.toPath.setText(remotePath(selectedTask.getRemoteId(), selectedTask.getRemotePath()));
         }
 
-        if(direction == SyncDirectionObject.SYNC_REMOTE_TO_LOCAL || direction == SyncDirectionObject.COPY_REMOTE_TO_LOCAL){
+        if (direction == SyncDirectionObject.SYNC_REMOTE_TO_LOCAL || direction == SyncDirectionObject.COPY_REMOTE_TO_LOCAL
+                || direction == SyncDirectionObject.MOVE_REMOTE_TO_LOCAL) {
             holder.fromPath.setText(remotePath(selectedTask.getRemoteId(), selectedTask.getRemotePath()));
             holder.toPath.setText(selectedTask.getLocalPath());
         }
 
-        if(direction == SyncDirectionObject.SYNC_REMOTE_TO_REMOTE || direction == SyncDirectionObject.COPY_REMOTE_TO_REMOTE){
+        if (SyncDirectionObject.isRemoteToRemote(direction)) {
             holder.fromPath.setText(remotePath(selectedTask.getRemoteId(), selectedTask.getRemotePath()));
             holder.toPath.setText(remotePath(selectedTask.getRemoteId2(), selectedTask.getRemotePath2()));
         }
@@ -102,6 +104,11 @@ public class TasksRecyclerViewAdapter extends RecyclerView.Adapter<TasksRecycler
         }
 
         switch (direction){
+            case SyncDirectionObject.MOVE_LOCAL_TO_REMOTE:
+            case SyncDirectionObject.MOVE_REMOTE_TO_LOCAL:
+            case SyncDirectionObject.MOVE_REMOTE_TO_REMOTE:
+                holder.taskSyncDirection.setText(R.string.move);
+                break;
             case SyncDirectionObject.COPY_LOCAL_TO_REMOTE:
             case SyncDirectionObject.COPY_REMOTE_TO_LOCAL:
             case SyncDirectionObject.COPY_REMOTE_TO_REMOTE:
@@ -134,7 +141,11 @@ public class TasksRecyclerViewAdapter extends RecyclerView.Adapter<TasksRecycler
 
     private void startTask(Task task){
         SyncManager sm = new SyncManager(context);
-        sm.queue(task);
+        if (SyncDirectionObject.isMove(task.getDirection())) {
+            TaskActivity.confirmMove(context, task, false, () -> sm.queue(task));
+        } else {
+            sm.queue(task);
+        }
     }
 
     private void editTask(Task task) {
@@ -202,8 +213,10 @@ public class TasksRecyclerViewAdapter extends RecyclerView.Adapter<TasksRecycler
                             .setTitle(R.string.delete)
                             .setMessage(context.getString(R.string.name_will_be_deleted, task.getTitle()))
                             .setPositiveButton(R.string.delete, (dialog, which) -> {
-                                new DatabaseHandler(context).deleteTask(task.getId());
-                                removeItem(task);
+                                try (DatabaseHandler database = new DatabaseHandler(context)) {
+                                    database.deleteTask(task.getId());
+                                    setList(new ArrayList<>(database.getAllTasks()));
+                                }
                             })
                             .setNegativeButton(R.string.cancel, null)
                             .show();
@@ -230,7 +243,7 @@ public class TasksRecyclerViewAdapter extends RecyclerView.Adapter<TasksRecycler
 
     /** Remote locations are rendered in rclone notation (remote:path); local paths stay as-is. */
     private static String remotePath(String remoteId, String path) {
-        return remoteId + ":" + path;
+        return remoteId + ":" + (("//" + remoteId).equals(path) ? "" : path);
     }
 
     public static class ViewHolder extends RecyclerView.ViewHolder {

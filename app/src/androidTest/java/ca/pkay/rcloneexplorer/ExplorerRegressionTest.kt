@@ -230,9 +230,8 @@ class ExplorerRegressionTest {
 
     @Test
     fun localMoveAndBatchDeleteBroadcastAffectedDirectories() {
-        val root = File(context.cacheDir, "explorer-test-${UUID.randomUUID()}").apply { mkdirs() }
+        val root = File(requireNotNull(context.externalCacheDir), "explorer-test-${UUID.randomUUID()}").apply { mkdirs() }
         val name = "fixture${UUID.randomUUID().toString().replace("-", "")}"
-        val remote = RemoteItem(name, "alias")
         val rclone = Rclone(context)
         val events = LinkedBlockingQueue<Intent>()
         val receiver = object : BroadcastReceiver() {
@@ -243,10 +242,19 @@ class ExplorerRegressionTest {
             val create = rclone.configCreateNoInteract(arrayListOf(name, "alias", "remote", root.absolutePath))!!
             assertTrue(create.waitFor(30, TimeUnit.SECONDS))
             assertEquals("Local alias fixture creation", 0, create.exitValue())
+            val remote = requireNotNull(rclone.getRemoteItemFromName(name))
             broadcasts.registerReceiver(receiver, IntentFilter(context.getString(R.string.background_service_broadcast)))
             File(root, "destination").mkdirs()
             File(root, "moving.txt").writeText("move")
-            EphemeralTaskManager.queueMove(context, remote, "destination", item(remote, "moving.txt"), "//$name")
+            EphemeralTaskManager.queueTransfers(context, remote, "destination", true, listOf(item(remote, "moving.txt")))
+            val copy = events.poll(30, TimeUnit.SECONDS)
+            assertNotNull("Copy should broadcast completion", copy)
+            assertEquals("destination", copy!!.getStringExtra(context.getString(R.string.background_service_broadcast_data_path)))
+            assertNull(copy.getStringExtra(context.getString(R.string.background_service_broadcast_data_path2)))
+            assertEquals("move", File(root, "destination/moving.txt").readText())
+            assertTrue(File(root, "moving.txt").isFile)
+            File(root, "destination/moving.txt").delete()
+            EphemeralTaskManager.queueTransfers(context, remote, "destination", false, listOf(item(remote, "moving.txt")))
             val move = events.poll(30, TimeUnit.SECONDS)
             assertNotNull("Move should broadcast completion", move)
             assertEquals("destination", move!!.getStringExtra(context.getString(R.string.background_service_broadcast_data_path)))

@@ -36,9 +36,27 @@ public class SyncDirectionObject {
     public static final int SYNC_BIDIRECTIONAL_INITIAL = 5;
     public static final int SYNC_BIDIRECTIONAL = 6;
 
-    // Cloud-to-cloud (remote-to-remote) sync/copy. Uses Task.remoteId2/remotePath2 as destination.
+    // Cloud-to-cloud directions use Task.remoteId2/remotePath2 as destination.
     public static final int SYNC_REMOTE_TO_REMOTE = 7;
     public static final int COPY_REMOTE_TO_REMOTE = 8;
+    public static final int MOVE_LOCAL_TO_REMOTE = 9;
+    public static final int MOVE_REMOTE_TO_LOCAL = 10;
+    public static final int MOVE_REMOTE_TO_REMOTE = 11;
+
+    public static boolean isCopy(int direction) {
+        return direction == COPY_LOCAL_TO_REMOTE || direction == COPY_REMOTE_TO_LOCAL
+                || direction == COPY_REMOTE_TO_REMOTE;
+    }
+
+    public static boolean isMove(int direction) {
+        return direction == MOVE_LOCAL_TO_REMOTE || direction == MOVE_REMOTE_TO_LOCAL
+                || direction == MOVE_REMOTE_TO_REMOTE;
+    }
+
+    public static boolean isRemoteToRemote(int direction) {
+        return direction == SYNC_REMOTE_TO_REMOTE || direction == COPY_REMOTE_TO_REMOTE
+                || direction == MOVE_REMOTE_TO_REMOTE;
+    }
 
     /**
      * Direction constants in the same order as {@code R.array.sync_direction_array}. The array is
@@ -52,6 +70,9 @@ public class SyncDirectionObject {
             COPY_REMOTE_TO_LOCAL,      // 3
             SYNC_REMOTE_TO_REMOTE,     // 4
             COPY_REMOTE_TO_REMOTE,     // 5
+            MOVE_LOCAL_TO_REMOTE,      // 6
+            MOVE_REMOTE_TO_LOCAL,      // 7
+            MOVE_REMOTE_TO_REMOTE,     // 8
     };
 
     /**

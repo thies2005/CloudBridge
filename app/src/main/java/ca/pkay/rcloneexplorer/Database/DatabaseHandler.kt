@@ -31,12 +31,16 @@ class DatabaseHandler(context: Context?) :
     SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
     override fun onCreate(sqLiteDatabase: SQLiteDatabase) {
-        sqLiteDatabase.execSQL(SQL_CREATE_TABLES_TASKS)
         sqLiteDatabase.execSQL(SQL_CREATE_TABLE_TRIGGER)
+        sqLiteDatabase.execSQL(SQL_UPDATE_TRIGGER_ADD_TYPE)
+        createTasksAndFilters(sqLiteDatabase)
+    }
+
+    private fun createTasksAndFilters(sqLiteDatabase: SQLiteDatabase) {
+        sqLiteDatabase.execSQL(SQL_CREATE_TABLES_TASKS)
         sqLiteDatabase.execSQL(SQL_CREATE_TABLE_FILTERS)
         sqLiteDatabase.execSQL(SQL_UPDATE_TASK_ADD_MD5)
         sqLiteDatabase.execSQL(SQL_UPDATE_TASK_ADD_WIFI)
-        sqLiteDatabase.execSQL(SQL_UPDATE_TRIGGER_ADD_TYPE)
         sqLiteDatabase.execSQL(SQL_UPDATE_TASK_ADD_FILTER_ID)
         sqLiteDatabase.execSQL(SQL_UPDATE_TASK_ADD_DELETE_EXCLUDED)
         sqLiteDatabase.execSQL(SQL_UPDATE_TASK_ADD_FOLLOWUPS_FAIL)
@@ -75,6 +79,35 @@ class DatabaseHandler(context: Context?) :
             sqLiteDatabase.execSQL(SQL_UPDATE_TASK_ADD_REMOTE_TYPE2)
             sqLiteDatabase.execSQL(SQL_UPDATE_TASK_ADD_REMOTE_PATH2)
         }
+        if (oldVersion < 9) {
+            // SQLite may otherwise reuse the highest deleted ID for a different task or filter.
+            // SQLiteOpenHelper wraps the upgrade in a transaction.
+            sqLiteDatabase.execSQL("ALTER TABLE ${Task.TABLE_NAME} RENAME TO old_tasks")
+            sqLiteDatabase.execSQL("ALTER TABLE ${Filter.TABLE_NAME} RENAME TO old_filters")
+            createTasksAndFilters(sqLiteDatabase)
+            val filters = filterProjection.joinToString()
+            val tasks = taskProjection.joinToString()
+            sqLiteDatabase.execSQL("INSERT INTO ${Filter.TABLE_NAME} ($filters) SELECT $filters FROM old_filters")
+            sqLiteDatabase.execSQL("INSERT INTO ${Task.TABLE_NAME} ($tasks) SELECT $tasks FROM old_tasks")
+            sqLiteDatabase.execSQL("DROP TABLE old_tasks")
+            sqLiteDatabase.execSQL("DROP TABLE old_filters")
+            detachMissingReferences(sqLiteDatabase)
+        }
+    }
+
+    // Older databases and backups may already reference deleted IDs above the current maximum.
+    // Keep an explicit missing-filter marker, since NULL would authorize an unfiltered move.
+    private fun detachMissingReferences(db: SQLiteDatabase) {
+        val tasks = "(SELECT ${Task.COLUMN_NAME_ID} FROM ${Task.TABLE_NAME})"
+        db.execSQL("UPDATE ${Trigger.TABLE_NAME} SET ${Trigger.COLUMN_NAME_ENABLED}=0, " +
+            "${Trigger.COLUMN_NAME_TARGET}=-1 WHERE ${Trigger.COLUMN_NAME_TARGET} IS NULL OR " +
+            "${Trigger.COLUMN_NAME_TARGET} NOT IN $tasks")
+        for (column in listOf(Task.COLUMN_NAME_ONFAIL_FOLLOWUP, Task.COLUMN_NAME_ONSUCCESS_FOLLOWUP)) {
+            db.execSQL("UPDATE ${Task.TABLE_NAME} SET $column=-1 WHERE $column>0 AND $column NOT IN $tasks")
+        }
+        val filter = Task.COLUMN_NAME_FILTER_ID
+        db.execSQL("UPDATE ${Task.TABLE_NAME} SET $filter=-1 WHERE $filter>0 AND $filter NOT IN " +
+            "(SELECT ${Filter.COLUMN_NAME_ID} FROM ${Filter.TABLE_NAME})")
     }
 
     val allTasks: List<Task>
@@ -192,9 +225,25 @@ class DatabaseHandler(context: Context?) :
 
     fun deleteTask(id: Long): Int {
         val db = writableDatabase
-        val selection = Task.COLUMN_NAME_ID + " = ?"
-        val selectionArgs = arrayOf(id.toString())
-        return db.delete(Task.TABLE_NAME, selection, selectionArgs)
+        val args = arrayOf(id.toString())
+        db.beginTransaction()
+        try {
+            val deleted = db.delete(Task.TABLE_NAME, "${Task.COLUMN_NAME_ID} = ?", args)
+            if (deleted > 0) {
+                val disabled = ContentValues().apply {
+                    put(Trigger.COLUMN_NAME_ENABLED, false)
+                    put(Trigger.COLUMN_NAME_TARGET, -1L)
+                }
+                db.update(Trigger.TABLE_NAME, disabled, "${Trigger.COLUMN_NAME_TARGET} = ?", args)
+                for (column in listOf(Task.COLUMN_NAME_ONFAIL_FOLLOWUP, Task.COLUMN_NAME_ONSUCCESS_FOLLOWUP)) {
+                    db.update(Task.TABLE_NAME, ContentValues().apply { put(column, -1L) }, "$column = ?", args)
+                }
+            }
+            db.setTransactionSuccessful()
+            return deleted
+        } finally {
+            db.endTransaction()
+        }
     }
 
     private fun getTaskContentValues(task: Task): ContentValues {
@@ -402,9 +451,9 @@ class DatabaseHandler(context: Context?) :
 
     fun deleteFilter(id: Long): Int {
         val db = writableDatabase
-        val selection = Filter.COLUMN_NAME_ID + " = ?"
-        val selectionArgs = arrayOf(id.toString())
-        return db.delete(Filter.TABLE_NAME, selection, selectionArgs)
+        val selection = "${Filter.COLUMN_NAME_ID} = ? AND NOT EXISTS " +
+            "(SELECT 1 FROM ${Task.TABLE_NAME} WHERE ${Task.COLUMN_NAME_FILTER_ID} = ?)"
+        return db.delete(Filter.TABLE_NAME, selection, arrayOf(id.toString(), id.toString()))
     }
 
     private fun getFilterContentValuesWithID(t: Filter): ContentValues {
@@ -430,7 +479,7 @@ class DatabaseHandler(context: Context?) :
     private fun filterFromCursor(cursor: Cursor): Filter {
         val filter = Filter(cursor.getLong(0))
         filter.title = cursor.getString(1)
-        filter.setFiltersRaw(cursor.getString(2))
+        filter.setFiltersRaw(cursor.getString(2) ?: "")
         return filter
     }
 
@@ -444,6 +493,7 @@ class DatabaseHandler(context: Context?) :
             triggers.forEach { db.insertOrThrow(Trigger.TABLE_NAME, null, getTriggerContentValuesWithID(it)) }
             filters.forEach { db.insertOrThrow(Filter.TABLE_NAME, null, getFilterContentValuesWithID(it)) }
             tasks.forEach { db.insertOrThrow(Task.TABLE_NAME, null, getTaskContentValuesWithID(it)) }
+            detachMissingReferences(db)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

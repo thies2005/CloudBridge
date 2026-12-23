@@ -18,6 +18,8 @@ import ca.pkay.rcloneexplorer.Database.DatabaseInfo
 import ca.pkay.rcloneexplorer.Database.json.Importer
 import ca.pkay.rcloneexplorer.Database.json.SharedPreferencesBackup
 import ca.pkay.rcloneexplorer.Items.Task
+import ca.pkay.rcloneexplorer.Items.Filter
+import ca.pkay.rcloneexplorer.Items.Trigger
 import ca.pkay.rcloneexplorer.notifications.ReportNotifications
 import ca.pkay.rcloneexplorer.notifications.SyncServiceNotifications
 import ca.pkay.rcloneexplorer.notifications.dataStore
@@ -173,6 +175,51 @@ class ForkRegressionTest {
             manager.cancel(91232)
             manager.cancel(90)
         }
+    }
+
+    @Test
+    fun upgradePreservesReferencesAndDeletedIdsStayRetired() {
+        val database = DatabaseHandler(testContext)
+        val filter = database.createFilter(Filter(0).apply { setFiltersRaw("-*.txt") })
+        val first = database.createTask(Task(0).apply { title = "first" })
+        val second = database.createTask(Task(0).apply {
+            title = "second"
+            filterId = filter.id
+            remoteId2 = "destination"
+            remotePath2 = "/saved"
+        })
+        first.onSuccessFollowup = second.id
+        first.onFailFollowup = second.id
+        database.updateTask(first)
+        val trigger = database.createTrigger(Trigger(0).apply { triggerTarget = second.id })
+        database.writableDatabase.use { it.version = 8 }
+        val upgraded = DatabaseHandler(testContext)
+        assertEquals("/saved", upgraded.getTask(second.id)?.remotePath2)
+        assertEquals(filter.id, upgraded.getTask(second.id)?.filterId)
+        assertEquals("-*.txt", upgraded.getFilter(filter.id)?.getFiltersRaw())
+        assertEquals(second.id, upgraded.getTrigger(trigger.id)?.triggerTarget)
+        assertEquals(0, upgraded.deleteFilter(filter.id))
+        assertEquals(1, upgraded.deleteTask(second.id))
+        assertEquals(-1L, upgraded.getTask(first.id)?.onSuccessFollowup)
+        assertEquals(-1L, upgraded.getTask(first.id)?.onFailFollowup)
+        assertEquals(false, upgraded.getTrigger(trigger.id)?.isEnabled)
+        assertEquals(-1L, upgraded.getTrigger(trigger.id)?.triggerTarget)
+        assertEquals(1, upgraded.deleteFilter(filter.id))
+        assertTrue(upgraded.createTask(Task(0)).id > second.id)
+        assertTrue(upgraded.createFilter(Filter(0)).id > filter.id)
+    }
+
+    @Test
+    fun removedBackupTargetsCannotSilentlyBindToNewTasksOrFilters() {
+        val database = DatabaseHandler(testContext)
+        database.replaceAll(listOf(Trigger(1).apply { triggerTarget = 2L }), emptyList(),
+            listOf(Task(1).apply { onSuccessFollowup = 2L; filterId = 1L }))
+        database.createTask(Task(0))
+        database.createFilter(Filter(0))
+        assertEquals(-1L, database.getTask(1)?.filterId)
+        assertEquals(-1L, database.getTask(1)?.onSuccessFollowup)
+        assertEquals(false, database.getTrigger(1)?.isEnabled)
+        assertEquals(-1L, database.getTrigger(1)?.triggerTarget)
     }
 
     @Test

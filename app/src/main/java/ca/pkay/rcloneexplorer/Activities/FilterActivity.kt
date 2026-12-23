@@ -13,10 +13,11 @@ import androidx.recyclerview.widget.RecyclerView
 import ca.pkay.rcloneexplorer.Database.DatabaseHandler
 import ca.pkay.rcloneexplorer.Items.Filter
 import ca.pkay.rcloneexplorer.Items.FilterEntry
+import ca.pkay.rcloneexplorer.Items.SyncDirectionObject
 import ca.pkay.rcloneexplorer.R
-import ca.pkay.rcloneexplorer.Rclone
 import ca.pkay.rcloneexplorer.RecyclerViewAdapters.FilterEntryRecyclerViewAdapter
 import ca.pkay.rcloneexplorer.util.ActivityHelper
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 
 class FilterActivity : AppCompatActivity() {
@@ -119,13 +120,27 @@ class FilterActivity : AppCompatActivity() {
     }
 
     private fun persistFilterChanges() {
-        val updatedFilter = getFilterValues(existingFilter!!.id)
-        if (updatedFilter != null) {
+        val original = existingFilter ?: return
+        val updatedFilter = getFilterValues(original.id) ?: return
+        fun save() {
             dbHandler.updateFilter(updatedFilter)
             val resultIntent = Intent()
             resultIntent.putExtra(SAVED_FILTER_ID_EXTRA, updatedFilter.id)
             setResult(Activity.RESULT_OK, resultIntent)
             finish()
+        }
+        val affectsMove = original.getFiltersRaw() != updatedFilter.getFiltersRaw() &&
+            dbHandler.allTasks.any { it.filterId == original.id && SyncDirectionObject.isMove(it.direction) }
+        if (!affectsMove) {
+            save()
+        } else if (!Filter.safeForMove(updatedFilter.getFilters())) {
+            Toast.makeText(this, R.string.task_move_filter_unsafe, Toast.LENGTH_LONG).show()
+        } else {
+            MaterialAlertDialogBuilder(this, R.style.RoundedCornersDialog)
+                .setMessage(R.string.task_move_filter_edit)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.save) { _, _ -> save() }
+                .show()
         }
     }
 

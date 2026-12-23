@@ -190,7 +190,7 @@ public class TriggerService extends Service {
         Trigger t = dbHandler.getTrigger(id);
 
         // this can happen if the trigger was scheduled, but then deleted.
-        if(t == null) {
+        if (t == null || !t.isEnabled() || t.getTriggerTarget() < 0) {
             stopForeground(true);
             stopSelf(startId);
             return Service.START_NOT_STICKY;

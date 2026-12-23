@@ -35,7 +35,7 @@ class FollowupWorker(context: Context, params: WorkerParameters) : Worker(contex
         // after WorkManager's minimum backoff rather than occupying a thread while it finishes.
         if (work.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }) return Result.success()
         if (work.any { it.state == WorkInfo.State.RUNNING }) return Result.retry()
-        SyncManager(applicationContext).queue(taskId).result.get()
+        SyncManager(applicationContext).queueTask(taskId, inputData.getByteArray(SyncWorker.EXPECTED_TASK)).result.get()
         return Result.success()
     }
 }

@@ -9,12 +9,12 @@ class DatabaseInfo {
     companion object {
 
         // If you change the database schema, you must increment the database version.
-        const val DATABASE_VERSION = 8
+        const val DATABASE_VERSION = 9
         const val DATABASE_NAME = "rcloneExplorer.db"
 
 
         val SQL_CREATE_TABLES_TASKS = "CREATE TABLE " + Task.TABLE_NAME + " (" +
-                Task.COLUMN_NAME_ID + " INTEGER PRIMARY KEY," +
+                Task.COLUMN_NAME_ID + " INTEGER PRIMARY KEY AUTOINCREMENT," +
                 Task.COLUMN_NAME_TITLE + " TEXT," +
                 Task.COLUMN_NAME_REMOTE_ID + " TEXT," +
                 Task.COLUMN_NAME_REMOTE_TYPE + " INTEGER," +
@@ -31,7 +31,7 @@ class DatabaseInfo {
                 Trigger.COLUMN_NAME_TARGET + " INTEGER)"
 
         val SQL_CREATE_TABLE_FILTERS = "CREATE TABLE " + Filter.TABLE_NAME + " (" +
-                Filter.COLUMN_NAME_ID + " INTEGER PRIMARY KEY," +
+                Filter.COLUMN_NAME_ID + " INTEGER PRIMARY KEY AUTOINCREMENT," +
                 Filter.COLUMN_NAME_TITLE + " TEXT," +
                 Filter.COLUMN_NAME_FILTERS + " TEXT)"
 

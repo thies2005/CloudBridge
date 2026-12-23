@@ -14,7 +14,7 @@ data class Task(var id: Long) {
     var remoteType = 0
     var remotePath = ""
     var localPath = ""
-    // Destination remote for cloud-to-cloud sync/copy (directions 7/8); empty for local<->remote tasks.
+    // Destination remote for cloud-to-cloud transfers; empty for local<->remote tasks.
     var remoteId2 = ""
     var remoteType2 = 0
     var remotePath2 = ""
