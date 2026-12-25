@@ -83,8 +83,9 @@ public class TasksFragment extends Fragment {
         if (recyclerViewAdapter != null) {
             isEmpty = recyclerViewAdapter.getItemCount() == 0;
         } else {
-            DatabaseHandler dbHandler = new DatabaseHandler(view.getContext());
-            isEmpty = dbHandler.getAllTasks().isEmpty();
+            try (DatabaseHandler dbHandler = new DatabaseHandler(view.getContext())) {
+                isEmpty = dbHandler.getAllTasks().isEmpty();
+            }
         }
         if (!isEmpty) {
             view.findViewById(R.id.layout_error).setVisibility(View.GONE);
@@ -97,12 +98,12 @@ public class TasksFragment extends Fragment {
 
     private void populateTaskList(View v){
         Context c = v.getContext();
-        DatabaseHandler dbHandler = new DatabaseHandler(c);
-
         RecyclerView recyclerView =  v.findViewById(R.id.task_list);
         recyclerView.setLayoutManager(new LinearLayoutManager(c));
 
-        recyclerViewAdapter = new TasksRecyclerViewAdapter(dbHandler.getAllTasks(), c);
+        try (DatabaseHandler dbHandler = new DatabaseHandler(c)) {
+            recyclerViewAdapter = new TasksRecyclerViewAdapter(dbHandler.getAllTasks(), c);
+        }
         recyclerView.setAdapter(recyclerViewAdapter);
         recyclerViewAdapter.registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
             @Override

@@ -253,6 +253,13 @@ class TaskActivity : AppCompatActivity(), FolderSelectorCallback{
         return true
     }
 
+    override fun onDestroy() {
+        if (::dbHandler.isInitialized) {
+            dbHandler.close()
+        }
+        super.onDestroy()
+    }
+
     private fun saveTask(task: Task) {
         if (existingTask == null) {
             dbHandler.createTask(task)

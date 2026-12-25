@@ -1,10 +1,13 @@
 package ca.pkay.rcloneexplorer
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.os.Build
 import androidx.datastore.preferences.core.edit
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.AndroidJUnit4
@@ -47,6 +50,13 @@ class ForkRegressionTest {
     @Before
     fun setUp() {
         testContext = InstrumentationRegistry.getInstrumentation().targetContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            testContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+                testContext.packageName, Manifest.permission.POST_NOTIFICATIONS
+            )
+        }
         testContext.deleteDatabase(DatabaseInfo.DATABASE_NAME)
         runBlocking { testContext.dataStore.edit { it.clear() } }
     }
@@ -179,84 +189,94 @@ class ForkRegressionTest {
 
     @Test
     fun upgradePreservesReferencesAndDeletedIdsStayRetired() {
-        val database = DatabaseHandler(testContext)
-        val filter = database.createFilter(Filter(0).apply { setFiltersRaw("-*.txt") })
-        val first = database.createTask(Task(0).apply { title = "first" })
-        val second = database.createTask(Task(0).apply {
-            title = "second"
-            filterId = filter.id
-            remoteId2 = "destination"
-            remotePath2 = "/saved"
-        })
-        first.onSuccessFollowup = second.id
-        first.onFailFollowup = second.id
-        database.updateTask(first)
-        val trigger = database.createTrigger(Trigger(0).apply { triggerTarget = second.id })
-        database.writableDatabase.use { it.version = 8 }
-        val upgraded = DatabaseHandler(testContext)
-        assertEquals("/saved", upgraded.getTask(second.id)?.remotePath2)
-        assertEquals(filter.id, upgraded.getTask(second.id)?.filterId)
-        assertEquals("-*.txt", upgraded.getFilter(filter.id)?.getFiltersRaw())
-        assertEquals(second.id, upgraded.getTrigger(trigger.id)?.triggerTarget)
-        assertEquals(0, upgraded.deleteFilter(filter.id))
-        assertEquals(1, upgraded.deleteTask(second.id))
-        assertEquals(-1L, upgraded.getTask(first.id)?.onSuccessFollowup)
-        assertEquals(-1L, upgraded.getTask(first.id)?.onFailFollowup)
-        assertEquals(false, upgraded.getTrigger(trigger.id)?.isEnabled)
-        assertEquals(-1L, upgraded.getTrigger(trigger.id)?.triggerTarget)
-        assertEquals(1, upgraded.deleteFilter(filter.id))
-        assertTrue(upgraded.createTask(Task(0)).id > second.id)
-        assertTrue(upgraded.createFilter(Filter(0)).id > filter.id)
+        val (filter, first, second, trigger) = DatabaseHandler(testContext).use { database ->
+            val f = database.createFilter(Filter(0).apply { setFiltersRaw("-*.txt") })
+            val t1 = database.createTask(Task(0).apply { title = "first" })
+            val t2 = database.createTask(Task(0).apply {
+                title = "second"
+                filterId = f.id
+                remoteId2 = "destination"
+                remotePath2 = "/saved"
+            })
+            t1.onSuccessFollowup = t2.id
+            t1.onFailFollowup = t2.id
+            database.updateTask(t1)
+            val tr = database.createTrigger(Trigger(0).apply { triggerTarget = t2.id })
+            database.writableDatabase.use { it.version = 8 }
+            Quad(f, t1, t2, tr)
+        }
+        DatabaseHandler(testContext).use { upgraded ->
+            assertEquals("/saved", upgraded.getTask(second.id)?.remotePath2)
+            assertEquals(filter.id, upgraded.getTask(second.id)?.filterId)
+            assertEquals("-*.txt", upgraded.getFilter(filter.id)?.getFiltersRaw())
+            assertEquals(second.id, upgraded.getTrigger(trigger.id)?.triggerTarget)
+            assertEquals(0, upgraded.deleteFilter(filter.id))
+            assertEquals(1, upgraded.deleteTask(second.id))
+            assertEquals(-1L, upgraded.getTask(first.id)?.onSuccessFollowup)
+            assertEquals(-1L, upgraded.getTask(first.id)?.onFailFollowup)
+            assertEquals(false, upgraded.getTrigger(trigger.id)?.isEnabled)
+            assertEquals(-1L, upgraded.getTrigger(trigger.id)?.triggerTarget)
+            assertEquals(1, upgraded.deleteFilter(filter.id))
+            assertTrue(upgraded.createTask(Task(0)).id > second.id)
+            assertTrue(upgraded.createFilter(Filter(0)).id > filter.id)
+        }
     }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     @Test
     fun removedBackupTargetsCannotSilentlyBindToNewTasksOrFilters() {
-        val database = DatabaseHandler(testContext)
-        database.replaceAll(listOf(Trigger(1).apply { triggerTarget = 2L }), emptyList(),
-            listOf(Task(1).apply { onSuccessFollowup = 2L; filterId = 1L }))
-        database.createTask(Task(0))
-        database.createFilter(Filter(0))
-        assertEquals(-1L, database.getTask(1)?.filterId)
-        assertEquals(-1L, database.getTask(1)?.onSuccessFollowup)
-        assertEquals(false, database.getTrigger(1)?.isEnabled)
-        assertEquals(-1L, database.getTrigger(1)?.triggerTarget)
+        DatabaseHandler(testContext).use { database ->
+            database.replaceAll(listOf(Trigger(1).apply { triggerTarget = 2L }), emptyList(),
+                listOf(Task(1).apply { onSuccessFollowup = 2L; filterId = 1L }))
+            database.createTask(Task(0))
+            database.createFilter(Filter(0))
+            assertEquals(-1L, database.getTask(1)?.filterId)
+            assertEquals(-1L, database.getTask(1)?.onSuccessFollowup)
+            assertEquals(false, database.getTrigger(1)?.isEnabled)
+            assertEquals(-1L, database.getTrigger(1)?.triggerTarget)
+        }
     }
 
     @Test
     fun malformedBackupLeavesExistingTask() {
-        val database = DatabaseHandler(testContext)
-        database.createTask(Task(0).apply { title = "existing" })
-        var rejected = false
-        try {
-            Importer.importJson("{\"tasks\":\"invalid\",\"trigger\":[],\"filters\":[]}", testContext)
-        } catch (_: Exception) {
-            rejected = true
+        DatabaseHandler(testContext).use { database ->
+            database.createTask(Task(0).apply { title = "existing" })
+            var rejected = false
+            try {
+                Importer.importJson("{\"tasks\":\"invalid\",\"trigger\":[],\"filters\":[]}", testContext)
+            } catch (_: Exception) {
+                rejected = true
+            }
+            assertTrue("Malformed backup must be rejected", rejected)
+            assertEquals(listOf("existing"), database.allTasks.map { it.title })
         }
-        assertTrue("Malformed backup must be rejected", rejected)
-        assertEquals(listOf("existing"), database.allTasks.map { it.title })
     }
 
     @Test
     fun oldBackupWithoutOptionalArraysImportsTasks() {
         val task = Task(123).apply { title = "legacy" }
         Importer.importJson("{\"tasks\":[${task.asJSON()}]}", testContext)
-        assertEquals(listOf("legacy"), DatabaseHandler(testContext).allTasks.map { it.title })
+        DatabaseHandler(testContext).use { database ->
+            assertEquals(listOf("legacy"), database.allTasks.map { it.title })
+        }
     }
 
     @Test
     fun duplicateTaskIdsFailPreflightAndPreserveExistingTask() {
-        val database = DatabaseHandler(testContext)
-        database.createTask(Task(0).apply { title = "existing" })
-        val duplicate = Task(123).apply { title = "duplicate" }.asJSON()
-        val json = "{\"tasks\":[$duplicate,$duplicate]}"
-        var rejected = false
-        try {
-            Importer.validateJson(json)
-        } catch (_: Exception) {
-            rejected = true
+        DatabaseHandler(testContext).use { database ->
+            database.createTask(Task(0).apply { title = "existing" })
+            val duplicate = Task(123).apply { title = "duplicate" }.asJSON()
+            val json = "{\"tasks\":[$duplicate,$duplicate]}"
+            var rejected = false
+            try {
+                Importer.validateJson(json)
+            } catch (_: Exception) {
+                rejected = true
+            }
+            assertTrue("Duplicate IDs must fail before ZIP configuration replacement", rejected)
+            assertEquals(listOf("existing"), database.allTasks.map { it.title })
         }
-        assertTrue("Duplicate IDs must fail before ZIP configuration replacement", rejected)
-        assertEquals(listOf("existing"), database.allTasks.map { it.title })
     }
 
     @Test

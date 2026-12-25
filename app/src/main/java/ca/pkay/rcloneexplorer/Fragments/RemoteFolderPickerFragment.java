@@ -250,7 +250,10 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
             // Preserve the remote root sentinel. Only an absolute SFTP selection means "/".
             String path = TransferPaths.folderPath(remoteName, directoryObject.getCurrentPath(),
                     remote.isRemoteType(RemoteItem.SFTP) && startAtRoot);
-            ((FolderSelectorCallback) requireActivity()).selectFolder(path);
+            FragmentActivity activity = getActivity();
+            if (activity instanceof FolderSelectorCallback) {
+                ((FolderSelectorCallback) activity).selectFolder(path);
+            }
             exitFragment();
         });
 
@@ -280,14 +283,16 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
     @Override
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
-        outState.putString(SAVED_PATH, directoryObject.getCurrentPath());
-        ArrayList<FileItem> content = new ArrayList<>(directoryObject.getDirectoryContent());
-        outState.putParcelableArrayList(SAVED_CONTENT, content);
+        if (directoryObject != null) {
+            outState.putString(SAVED_PATH, directoryObject.getCurrentPath());
+            ArrayList<FileItem> content = new ArrayList<>(directoryObject.getDirectoryContent());
+            outState.putParcelableArrayList(SAVED_CONTENT, content);
+        }
         outState.putBoolean(SAVED_START_AT_BOOT, startAtRoot);
-        if (isSearchMode) {
+        if (Boolean.TRUE.equals(isSearchMode)) {
             outState.putString(SAVED_SEARCH_STRING, searchString);
         }
-        if (recyclerViewAdapter.isInSelectMode()) {
+        if (recyclerViewAdapter != null && recyclerViewAdapter.isInSelectMode()) {
             outState.putParcelableArrayList(SAVED_SELECTED_ITEMS, new ArrayList<>(recyclerViewAdapter.getSelectedItems()));
         }
 
@@ -625,9 +630,13 @@ public class RemoteFolderPickerFragment extends Fragment implements   FileExplor
         if (fetchDirectoryTask != null) {
             fetchDirectoryTask.cancel(true);
         }
-        ((FragmentActivity) context).setTitle(originalToolbarTitle);
-        breadcrumbView.clearCrumbs();
-        breadcrumbView.setVisibility(View.GONE);
+        if (context != null) {
+            ((FragmentActivity) context).setTitle(originalToolbarTitle);
+        }
+        if (breadcrumbView != null) {
+            breadcrumbView.clearCrumbs();
+            breadcrumbView.setVisibility(View.GONE);
+        }
         context = null;
     }
 

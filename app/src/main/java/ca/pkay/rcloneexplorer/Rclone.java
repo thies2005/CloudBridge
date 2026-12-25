@@ -1898,8 +1898,8 @@ public class Rclone {
     }
 
     @Nullable
-    public Process transferItem(RemoteItem source, RemoteItem destination, FileItem item,
-                                String folder, boolean copy) {
+    private String[] validatedTransfer(RemoteItem source, RemoteItem destination, FileItem item, String folder) {
+        if (source == null || destination == null || item == null || folder == null) return null;
         if (!TransferPaths.validItem(item.getPath(), item.getName())
                 || !matchesConfiguredRemote(source)
                 || (destination != source && !matchesConfiguredRemote(destination))) return null;
@@ -1910,6 +1910,14 @@ public class Rclone {
         String from = buildRemoteSection(source, item.getPath(), context);
         String to = buildRemoteSection(destination, target, context);
         if (!separateTransferPaths(from, to)) return null;
+        return new String[]{from, to, target};
+    }
+
+    @Nullable
+    public Process transferItem(RemoteItem source, RemoteItem destination, FileItem item,
+                                String folder, boolean copy) {
+        String[] resolved = validatedTransfer(source, destination, item, folder);
+        if (resolved == null) return null;
         List<String> options = new ArrayList<>(Arrays.asList("--transfers", getTransfers(),
                 "--stats=1s", "--stats-log-level", "NOTICE", "--use-json-log"));
         String operation = copy ? "copyto" : "moveto";
@@ -1918,7 +1926,14 @@ public class Rclone {
             operation = copy ? "copy" : "move";
             options.add("--create-empty-src-dirs");
         }
-        return startFileTransfer(operation, options, from, to, source, destination);
+        return startFileTransfer(operation, options, resolved[0], resolved[1], source, destination);
+    }
+
+    public boolean ensureCopiedDirectory(RemoteItem source, RemoteItem destination, FileItem item, String folder) {
+        if (item == null || !item.isDir()) return false;
+        String[] resolved = validatedTransfer(source, destination, item, folder);
+        if (resolved == null) return false;
+        return makeDirectory(destination, resolved[2]);
     }
 
     public Boolean moveTo(RemoteItem remote, String oldFile, String newFile) {

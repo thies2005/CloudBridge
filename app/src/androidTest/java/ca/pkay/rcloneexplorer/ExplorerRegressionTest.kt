@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.view.ContextThemeWrapper
 import android.view.View
+import android.widget.ArrayAdapter
 import android.widget.FrameLayout
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,6 +21,7 @@ import androidx.work.WorkerParameters
 import ca.pkay.rcloneexplorer.Items.FileItem
 import ca.pkay.rcloneexplorer.Items.RemoteItem
 import ca.pkay.rcloneexplorer.RecyclerViewAdapters.FileExplorerRecyclerViewAdapter
+import ca.pkay.rcloneexplorer.util.ExposedChoice
 import ca.pkay.rcloneexplorer.workmanager.EphemeralTaskManager
 import ca.pkay.rcloneexplorer.workmanager.SyncManager
 import ca.pkay.rcloneexplorer.workmanager.SyncWorker
@@ -253,6 +255,7 @@ class ExplorerRegressionTest {
             assertNull(copy.getStringExtra(context.getString(R.string.background_service_broadcast_data_path2)))
             assertEquals("move", File(root, "destination/moving.txt").readText())
             assertTrue(File(root, "moving.txt").isFile)
+            awaitEphemeralWorkIdle()
             File(root, "destination/moving.txt").delete()
             EphemeralTaskManager.queueTransfers(context, remote, "destination", false, listOf(item(remote, "moving.txt")))
             val move = events.poll(30, TimeUnit.SECONDS)
@@ -261,6 +264,7 @@ class ExplorerRegressionTest {
             assertEquals("//$name", move.getStringExtra(context.getString(R.string.background_service_broadcast_data_path2)))
             assertTrue("The CLI should move the file", File(root, "destination/moving.txt").isFile)
             assertFalse(File(root, "moving.txt").exists())
+            awaitEphemeralWorkIdle()
 
             File(root, "destination/other.txt").writeText("delete")
             EphemeralTaskManager.queueDelete(context, remote, listOf(item(remote, "destination/moving.txt"), item(remote, "destination/other.txt")), "destination")
@@ -269,6 +273,7 @@ class ExplorerRegressionTest {
             assertEquals("destination", deletion!!.getStringExtra(context.getString(R.string.background_service_broadcast_data_path)))
             assertFalse(File(root, "destination/moving.txt").exists())
             assertFalse(File(root, "destination/other.txt").exists())
+            awaitEphemeralWorkIdle()
 
             File(root, "destination/partial.txt").writeText("delete")
             val missing = FileItem(remote, "destination/missing", "missing", 0, "2026-01-01T00:00:00Z", "", true, false)
@@ -277,15 +282,59 @@ class ExplorerRegressionTest {
             assertNotNull("Partial delete failure must still invalidate the directory", partial)
             assertEquals("destination", partial!!.getStringExtra(context.getString(R.string.background_service_broadcast_data_path)))
             assertFalse(File(root, "destination/partial.txt").exists())
+            awaitEphemeralWorkIdle()
+
+            File(root, "emptyDir").mkdirs()
+            val emptyDirItem = FileItem(remote, "emptyDir", "emptyDir", 0, "2026-01-01T00:00:00Z", "", true, false)
+            EphemeralTaskManager.queueTransfers(context, remote, "destination", true, listOf(emptyDirItem))
+            val dirCopy = events.poll(30, TimeUnit.SECONDS)
+            assertNotNull("Empty directory copy should broadcast completion", dirCopy)
+            assertTrue("Copied empty directory must exist at destination", File(root, "destination/emptyDir").isDirectory)
+            assertTrue("Source empty directory must remain after copy", File(root, "emptyDir").isDirectory)
         } finally {
-            val manager = WorkManager.getInstance(context)
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-            while (System.nanoTime() < deadline && manager.getWorkInfosByTag("ephemeral_work").get(5, TimeUnit.SECONDS).any { !it.state.isFinished }) {
-                Thread.sleep(50)
-            }
+            awaitEphemeralWorkIdle()
             broadcasts.unregisterReceiver(receiver)
             rclone.config("delete", arrayListOf(name))?.waitFor(30, TimeUnit.SECONDS)
             root.deleteRecursively()
+        }
+    }
+
+    private fun awaitEphemeralWorkIdle() {
+        val manager = WorkManager.getInstance(context)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+        while (System.nanoTime() < deadline && manager.getWorkInfosByTag("ephemeral_work").get(5, TimeUnit.SECONDS).any { !it.state.isFinished }) {
+            Thread.sleep(50)
+        }
+        // Let WorkManager's SystemForegroundService finish any queued main-thread stop before the next worker starts.
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {}
+    }
+
+    @Test
+    fun exposedChoicePreservesAllChoicesAcrossStateRestore() {
+        val choices = listOf("Internal", "TestA", "TestAliasOverlap", "TestB")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        for (expectedPosition in listOf(1, 3)) {
+            lateinit var saved: android.os.Parcelable
+            instrumentation.runOnMainSync {
+                val themed = ContextThemeWrapper(context, R.style.AppTheme_NoActionBar)
+                val source = ExposedChoice(themed)
+                source.setChoices(ArrayAdapter(themed, android.R.layout.simple_list_item_1, choices))
+                source.selectPosition(expectedPosition)
+                saved = source.onSaveInstanceState()
+            }
+            lateinit var restored: ExposedChoice
+            instrumentation.runOnMainSync {
+                val themed = ContextThemeWrapper(context, R.style.AppTheme_NoActionBar)
+                restored = ExposedChoice(themed)
+                restored.setChoices(ArrayAdapter(themed, android.R.layout.simple_list_item_1, choices))
+                restored.onRestoreInstanceState(saved)
+            }
+            Thread.sleep(250)
+            instrumentation.runOnMainSync {
+                assertEquals(choices.size, restored.count)
+                assertEquals(expectedPosition, restored.selectedItemPosition)
+                assertEquals(choices[expectedPosition], restored.selectedItem)
+            }
         }
     }
 }

@@ -35,6 +35,10 @@ class ExposedChoice @JvmOverloads constructor(
         if (selectedItemPosition >= 0) onChoiceChanged?.invoke(selectedItemPosition)
     }
 
+    override fun performFiltering(text: CharSequence?, keyCode: Int) {
+        // Non-editable exposed menu: never filter the backing ArrayAdapter on state restore.
+    }
+
     override fun onSaveInstanceState(): Parcelable = Bundle().apply {
         putParcelable("super", super@ExposedChoice.onSaveInstanceState())
         putInt("position", selectedItemPosition)

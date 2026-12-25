@@ -174,4 +174,11 @@ class FilterActivity : AppCompatActivity() {
         filterList.layoutManager = LinearLayoutManager(this)
         filterList.adapter = adapter
     }
+
+    override fun onDestroy() {
+        if (::dbHandler.isInitialized) {
+            dbHandler.close()
+        }
+        super.onDestroy()
+    }
 }

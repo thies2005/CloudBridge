@@ -405,6 +405,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
 
         searchBar = ((FragmentActivity) context).findViewById(R.id.search_bar);
         searchButton = ((FragmentActivity) context).findViewById(R.id.searchButton);
+        searchButton.setTag(this);
         searchButton.setOnClickListener(click -> searchClicked());
         searchButton.setVisibility(View.VISIBLE);
 
@@ -528,6 +529,9 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
             initializeThumbnailParams();
             startThumbnailService();
         }
+        if (!isInMoveMode && (recyclerViewAdapter == null || !recyclerViewAdapter.isInSelectMode())) {
+            setTitle();
+        }
 
         if (directoryObject.isContentValid()) {
             return;
@@ -547,21 +551,28 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     @Override
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
-        outState.putString(SAVED_PATH, directoryObject.getCurrentPath());
-        ArrayList<FileItem> content = new ArrayList<>(directoryObject.getDirectoryContent());
-        outState.putParcelableArrayList(SAVED_CONTENT, content);
-        outState.putBoolean(SAVED_SEARCH_MODE, isSearchMode);
+        if (directoryObject != null) {
+            outState.putString(SAVED_PATH, directoryObject.getCurrentPath());
+            ArrayList<FileItem> content = new ArrayList<>(directoryObject.getDirectoryContent());
+            outState.putParcelableArrayList(SAVED_CONTENT, content);
+        }
+        boolean searchMode = Boolean.TRUE.equals(isSearchMode);
+        outState.putBoolean(SAVED_SEARCH_MODE, searchMode);
         outState.putParcelable(SAVED_RENAME_ITEM, renameItem);
         outState.putBoolean(SAVED_START_AT_BOOT, startAtRoot);
         outState.putInt(SAVED_SYNC_DIRECTION, syncDirection);
-        if (isSearchMode) {
+        if (searchMode) {
             outState.putString(SAVED_SEARCH_STRING, searchString);
-            outState.putString(SAVED_SEARCH_SCOPE, searchScope.name());
-            outState.putString(SAVED_SEARCH_FILTER_TYPE, currentSearchFilter.getType().name());
-            outState.putLong(SAVED_SEARCH_FILTER_MIN_SIZE, currentSearchFilter.getMinSizeBytes());
-            outState.putLong(SAVED_SEARCH_FILTER_MAX_AGE, currentSearchFilter.getMaxAgeMs());
+            if (searchScope != null) {
+                outState.putString(SAVED_SEARCH_SCOPE, searchScope.name());
+            }
+            if (currentSearchFilter != null) {
+                outState.putString(SAVED_SEARCH_FILTER_TYPE, currentSearchFilter.getType().name());
+                outState.putLong(SAVED_SEARCH_FILTER_MIN_SIZE, currentSearchFilter.getMinSizeBytes());
+                outState.putLong(SAVED_SEARCH_FILTER_MAX_AGE, currentSearchFilter.getMaxAgeMs());
+            }
         }
-        if (recyclerViewAdapter.isInSelectMode()) {
+        if (recyclerViewAdapter != null && recyclerViewAdapter.isInSelectMode()) {
             outState.putParcelableArrayList(SAVED_SELECTED_ITEMS, new ArrayList<>(recyclerViewAdapter.getSelectedItems()));
         }
         if ((isInMoveMode || (moveList != null && !moveList.isEmpty())) && moveList != null) {
@@ -801,7 +812,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     }
 
     private void setOptionsMenuVisibility(boolean setVisible) {
-        if (menuSelectAll == null || menuGoTo == null || menuLink == null || menuHttpServe == null || menuEmptyTrash == null) {
+        if (menuSync == null || menuSelectAll == null || menuGoTo == null || menuLink == null || menuHttpServe == null || menuEmptyTrash == null) {
             return;
         }
 
@@ -1135,6 +1146,7 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
     public void onDestroyView() {
         super.onDestroyView();
         cancelActiveSearch();
+        boolean ownsToolbar = searchButton != null && searchButton.getTag() == this;
         if (searchBar != null) {
             if (searchTextWatcher != null) {
                 EditText searchField = searchBar.findViewById(R.id.search_field);
@@ -1143,11 +1155,15 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
                 }
                 searchTextWatcher = null;
             }
-            searchBar.setVisibility(View.GONE);
+            if (ownsToolbar) {
+                searchBar.setVisibility(View.GONE);
+            }
         }
-        if (searchFiltersBar != null) searchFiltersBar.setVisibility(View.GONE);
-        if (searchStatusBar != null) searchStatusBar.setVisibility(View.GONE);
-        if (searchButton != null) searchButton.setVisibility(View.GONE);
+        if (ownsToolbar) {
+            if (searchFiltersBar != null) searchFiltersBar.setVisibility(View.GONE);
+            if (searchStatusBar != null) searchStatusBar.setVisibility(View.GONE);
+            searchButton.setVisibility(View.GONE);
+        }
     }
 
     @Override
@@ -1671,11 +1687,15 @@ public class FileExplorerFragment extends Fragment implements   FileExplorerRecy
         if (breadcrumbView != null) {
             breadcrumbView.hideFor(this);
         }
-        if (searchBar != null) {
+        boolean ownsToolbar = context != null && searchButton != null && searchButton.getTag() == this;
+        if (searchBar != null && ownsToolbar) {
             searchBar.setVisibility(View.GONE);
         }
-        ((FragmentActivity) context).setTitle(originalToolbarTitle);
-        showNavDrawerButtonInToolbar();
+        if (ownsToolbar) {
+            searchButton.setTag(null);
+            ((FragmentActivity) context).setTitle(originalToolbarTitle);
+            showNavDrawerButtonInToolbar();
+        }
         isRunning = false;
         context = null;
     }

@@ -17,6 +17,10 @@ class ClearReportBroadcastReceiver : BroadcastReceiver() {
         val token = intent.getStringExtra(ReportNotifications.EXTRA_GENERATION)
         val appContext = context.applicationContext
         val pendingResult = goAsync()
+        if (pendingResult == null) {
+            ReportNotifications(appContext).clearIfCurrent(success, token)
+            return
+        }
         EXECUTOR.execute {
             try {
                 ReportNotifications(appContext).clearIfCurrent(success, token)

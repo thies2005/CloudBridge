@@ -116,6 +116,7 @@ public class MainActivity extends AppCompatActivity
     private Fragment fragment;
     private Context context;
     private HashMap<Integer, RemoteItem> drawerPinnedRemoteIds;
+    private androidx.appcompat.app.AlertDialog moveConfirmDialog;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -299,7 +300,10 @@ public class MainActivity extends AppCompatActivity
                 if (task == null) {
                     Toast.makeText(this, R.string.taskactivity_task_not_found, Toast.LENGTH_SHORT).show();
                 } else if (ca.pkay.rcloneexplorer.Items.SyncDirectionObject.isMove(task.getDirection())) {
-                    ca.pkay.rcloneexplorer.Activities.TaskActivity.confirmMove(this, task, false, () -> {
+                    if (moveConfirmDialog != null) {
+                        moveConfirmDialog.dismiss();
+                    }
+                    moveConfirmDialog = ca.pkay.rcloneexplorer.Activities.TaskActivity.confirmMove(this, task, false, () -> {
                         new SyncManager(getApplicationContext()).queue(task);
                         Toast.makeText(this, R.string.task_move_starting, Toast.LENGTH_SHORT).show();
                     });
@@ -444,6 +448,10 @@ public class MainActivity extends AppCompatActivity
 
     @Override
     protected void onDestroy() {
+        if (moveConfirmDialog != null) {
+            moveConfirmDialog.dismiss();
+            moveConfirmDialog = null;
+        }
         super.onDestroy();
         if (!isChangingConfigurations()) {
             // Clean external cache and internal preview caches on exit

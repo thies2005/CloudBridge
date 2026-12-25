@@ -176,6 +176,8 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                 // It will immediately run!
                 val transferLocks = TransferLocks.acquire(mContext, "ephemeral")
                 var filesFrom: File? = null
+                var copiedDirItem: FileItem? = null
+                var copiedDirTarget: String? = null
                 try {
                     if (batchManifest != null) {
                         handleBatch(type, remoteItem, batchManifest)
@@ -207,11 +209,17 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                     }
                     Type.COPY, Type.MOVE -> {
                         val target = inputData.getString(MOVE_TARGETPATH)
-                        if (target == null || !inputData.keyValueMap.containsKey(MOVE_FILE)) {
+                        val fileItem = if (target != null && inputData.keyValueMap.containsKey(MOVE_FILE)) {
+                            getFileitemFromParcel(MOVE_FILE)
+                        } else null
+                        if (target == null || fileItem == null) {
                             log("$MOVE_FILE: Missing source or destination")
                             return Result.failure()
                         }
-                        val fileItem = getFileitemFromParcel(MOVE_FILE)
+                        if (type == Type.COPY && fileItem.isDir) {
+                            copiedDirItem = fileItem
+                            copiedDirTarget = target
+                        }
                         sPendingProcesses.add { Rclone(mContext).transferItem(
                             remoteItem, destination, fileItem, target, type == Type.COPY
                         ) }
@@ -255,6 +263,12 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                     }
                 }
                     if (batchManifest == null) handleSync(mTitle)
+                    if (copiedDirItem != null && copiedDirTarget != null && failureReason == FAILURE_REASON.NO_FAILURE && !isStopped) {
+                        if (!Rclone(mContext).ensureCopiedDirectory(remoteItem, destination, copiedDirItem, copiedDirTarget)) {
+                            failureReason = FAILURE_REASON.RCLONE_ERROR
+                            log("Copy: failed to create copied directory")
+                        }
+                    }
                 } finally {
                     transferLocks?.release()
                     filesFrom?.delete()
@@ -499,7 +513,7 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
         val type = inputData.getString(EPHEMERAL_TYPE)
         if (type != Type.MOVE.name && type != Type.COPY.name) return content
         if (!inputData.keyValueMap.containsKey(MOVE_FILE)) return content
-        val path = getFileitemFromParcel(MOVE_FILE).path
+        val path = getFileitemFromParcel(MOVE_FILE)?.path ?: return content
         val warning = if (type == Type.MOVE.name && (isStopped || failureReason == FAILURE_REASON.RCLONE_ERROR ||
                 failureReason == FAILURE_REASON.CONNECTIVITY_CHANGED))
             "\n${getString(R.string.task_move_partial)}" else ""
@@ -543,7 +557,7 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
             val transferred = statusObject.getTransfers()
             mContext.resources.getQuantityString(plural, transferred, transferred.toString())
         } else {
-            mNotificationManager?.generateSuccessMessage(statusObject, getCurrentFile()) ?: "error"
+            getCurrentFile()?.let { mNotificationManager?.generateSuccessMessage(statusObject, it) } ?: "error"
         }
 
         mNotificationManager?.showSuccessNotification(
@@ -674,12 +688,12 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
             }
         }
 
-    private fun getFileitemFromParcel(key: String): FileItem {
+    private fun getFileitemFromParcel(key: String): FileItem? {
 
         val sourceParcelByteArray = inputData.getByteArray(key)
         if(sourceParcelByteArray == null){
             log("No valid target was passed!")
-            throw NullPointerException("The passed FileItem was null. We cannot continue!")
+            return null
         }
 
         val parcel = Parcel.obtain()
@@ -710,7 +724,7 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
         }
     }
 
-    private fun getCurrentFile(): FileItem {
+    private fun getCurrentFile(): FileItem? {
         return when(Type.valueOf(inputData.getString(EPHEMERAL_TYPE)?:Type.DOWNLOAD.name)){
             Type.DOWNLOAD -> {
                 getFileitemFromParcel(DOWNLOAD_SOURCE)

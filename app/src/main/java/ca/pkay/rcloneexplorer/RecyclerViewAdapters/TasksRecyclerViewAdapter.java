@@ -172,7 +172,10 @@ public class TasksRecyclerViewAdapter extends RecyclerView.Adapter<TasksRecycler
         copy.setOnFailFollowup(task.getOnFailFollowup());
         copy.setOnSuccessFollowup(task.getOnSuccessFollowup());
         copy.setTransfers(task.getTransfers());
-        Task newTask = (new DatabaseHandler(context)).createTask(copy, false);
+        Task newTask;
+        try (DatabaseHandler dbHandler = new DatabaseHandler(context)) {
+            newTask = dbHandler.createTask(copy, false);
+        }
         tasks.add(newTask);
         notifyItemInserted(tasks.size() - 1);
     }
