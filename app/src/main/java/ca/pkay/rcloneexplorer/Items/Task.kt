@@ -31,6 +31,25 @@ data class Task(var id: Long) {
         return "$title: $remoteId: $remoteType: $remotePath: $localPath: $remoteId2: $remoteType2: $remotePath2: $direction"
     }
 
+    /** Check both outcomes, using this draft in place of its stored version. */
+    fun hasFollowupCycle(tasks: List<Task>): Boolean {
+        if (id <= 0) return false
+        val byId = tasks.associateBy { it.id }
+        val pending = ArrayDeque<Long>()
+        val visited = mutableSetOf<Long>()
+        fun enqueue(task: Task) {
+            task.onSuccessFollowup?.takeIf { it > 0 }?.let { pending.addLast(it) }
+            task.onFailFollowup?.takeIf { it > 0 }?.let { pending.addLast(it) }
+        }
+        enqueue(this)
+        while (pending.isNotEmpty()) {
+            val next = pending.removeFirst()
+            if (next == id) return true
+            if (visited.add(next)) byId[next]?.let { enqueue(it) }
+        }
+        return false
+    }
+
     companion object {
         var TABLE_NAME = "task_table"
         var COLUMN_NAME_ID = "task_id"

@@ -48,12 +48,33 @@ class SyncWorkerTest {
     }
 
     @Test
+    fun followupChecksBothOutcomesAndUsesDraftInsteadOfStoredTask() {
+        val draft = Task(1)
+        val middle = Task(2).apply { onFailFollowup = 3 }
+        val end = Task(3).apply { onSuccessFollowup = 1 }
+        val tasks = listOf(Task(1), middle, end)
+        draft.onFailFollowup = 1
+        assertEquals(true, draft.hasFollowupCycle(tasks))
+        draft.onFailFollowup = -1
+        draft.onSuccessFollowup = 2
+        assertEquals(true, draft.hasFollowupCycle(tasks))
+        end.onSuccessFollowup = 2
+        assertEquals(false, draft.hasFollowupCycle(tasks))
+        end.onSuccessFollowup = null
+        assertEquals(false, draft.hasFollowupCycle(tasks))
+    }
+
+    @Test
     fun moveRequiresMeaningfulExclusionWhenFiltered() {
         val include = FilterEntry(FilterEntry.FILTER_INCLUDE, "*.jpg")
         val exclude = FilterEntry(FilterEntry.FILTER_EXCLUDE, "**")
         assertEquals(false, Filter.safeForMove(emptyList()))
         assertEquals(false, Filter.safeForMove(listOf(include)))
         assertEquals(false, Filter.safeForMove(listOf(include, FilterEntry(FilterEntry.FILTER_EXCLUDE, " "))))
+        val narrow = FilterEntry(FilterEntry.FILTER_EXCLUDE, "*.tmp")
+        assertEquals(false, Filter.safeForMove(listOf(include, narrow)))
+        assertEquals(true, Filter.safeForMove(listOf(narrow)))
+        assertEquals(true, Filter.safeForMove(listOf(include, narrow, exclude)))
         assertEquals(true, Filter.safeForMove(listOf(include, exclude)))
         assertEquals(true, Filter.safeForMove(listOf(exclude)))
     }

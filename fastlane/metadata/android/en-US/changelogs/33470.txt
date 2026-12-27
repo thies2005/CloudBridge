@@ -1,0 +1,1 @@
+Save or schedule Move tasks between your device and cloud storage or between two remotes. Copy or move selected files and folders in CloudBridge’s explorer. Move removes transferred or matching source files. Cancelling leaves completed transfers in place. After restoring a backup, review Move tasks before re-enabling their triggers and reconnecting follow-ups.

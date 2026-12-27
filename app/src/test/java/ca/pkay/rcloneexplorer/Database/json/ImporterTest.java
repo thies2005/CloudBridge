@@ -4,10 +4,35 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
+import java.util.Arrays;
+import ca.pkay.rcloneexplorer.Items.Trigger;
+import ca.pkay.rcloneexplorer.Items.SyncDirectionObject;
+import static org.junit.Assert.assertEquals;
 
 import ca.pkay.rcloneexplorer.Items.Task;
 
 public class ImporterTest {
+
+    @Test
+    public void restorePausesOnlyAutomaticEntriesIntoMoves() {
+        Task move = new Task(1);
+        move.setDirection(SyncDirectionObject.MOVE_REMOTE_TO_LOCAL);
+        Task copy = new Task(2);
+        copy.setDirection(SyncDirectionObject.COPY_REMOTE_TO_LOCAL);
+        copy.setOnSuccessFollowup(1L);
+        copy.setOnFailFollowup(1L);
+        move.setOnSuccessFollowup(2L);
+        Trigger direct = new Trigger(1);
+        direct.setTriggerTarget(1L);
+        Trigger indirect = new Trigger(2);
+        indirect.setTriggerTarget(2L);
+        assertTrue(Importer.pauseImportedMoves(Arrays.asList(direct, indirect), Arrays.asList(move, copy)));
+        assertFalse(direct.isEnabled());
+        assertTrue(indirect.isEnabled());
+        assertEquals(Long.valueOf(-1), copy.getOnSuccessFollowup());
+        assertEquals(Long.valueOf(-1), copy.getOnFailFollowup());
+        assertEquals(Long.valueOf(2), move.getOnSuccessFollowup());
+    }
 
     private static final String DATA_DIR = "/data/user/0/de.schuelken.cloudbridge";
 

@@ -245,7 +245,7 @@ class TaskActivity : AppCompatActivity(), FolderSelectorCallback{
         (spinner.selectedItem as? RemoteChoice)?.remote
 
     private val taskListWithNone by lazy {
-        listOf(TaskNameIdPair(-1, "None")) + dbHandler.allTasks.map { TaskNameIdPair(it.id, it.title) }
+        listOf(TaskNameIdPair(-1, "None")) + dbHandler.allTasks.filter { it.id != existingTask?.id }.map { TaskNameIdPair(it.id, it.title) }
     }
 
     override fun onSupportNavigateUp(): Boolean {
@@ -303,6 +303,10 @@ class TaskActivity : AppCompatActivity(), FolderSelectorCallback{
         taskToPopulate.filterId = selectedFilter?.id
         taskToPopulate.onFailFollowup = followupId(onFailDropdown)
         taskToPopulate.onSuccessFollowup = followupId(onSuccessDropdown)
+        if (taskToPopulate.hasFollowupCycle(dbHandler.allTasks)) {
+            Toast.makeText(this, R.string.task_followup_cycle, Toast.LENGTH_LONG).show()
+            return null
+        }
         val transfersValue = resources.getStringArray(R.array.task_transfers_values)
             .getOrNull(transfersDropdown.selectedItemPosition)?.toIntOrNull() ?: -1
         taskToPopulate.transfers = if (transfersValue <= 0) null else transfersValue

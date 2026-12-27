@@ -176,8 +176,8 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                 // It will immediately run!
                 val transferLocks = TransferLocks.acquire(mContext, "ephemeral")
                 var filesFrom: File? = null
-                var copiedDirItem: FileItem? = null
-                var copiedDirTarget: String? = null
+                var transferDirItem: FileItem? = null
+                var transferDirTarget: String? = null
                 try {
                     if (batchManifest != null) {
                         handleBatch(type, remoteItem, batchManifest)
@@ -216,9 +216,9 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                             log("$MOVE_FILE: Missing source or destination")
                             return Result.failure()
                         }
-                        if (type == Type.COPY && fileItem.isDir) {
-                            copiedDirItem = fileItem
-                            copiedDirTarget = target
+                        if (fileItem.isDir) {
+                            transferDirItem = fileItem
+                            transferDirTarget = target
                         }
                         sPendingProcesses.add { Rclone(mContext).transferItem(
                             remoteItem, destination, fileItem, target, type == Type.COPY
@@ -263,10 +263,10 @@ class EphemeralWorker (private var mContext: Context, workerParams: WorkerParame
                     }
                 }
                     if (batchManifest == null) handleSync(mTitle)
-                    if (copiedDirItem != null && copiedDirTarget != null && failureReason == FAILURE_REASON.NO_FAILURE && !isStopped) {
-                        if (!Rclone(mContext).ensureCopiedDirectory(remoteItem, destination, copiedDirItem, copiedDirTarget)) {
+                    if (transferDirItem != null && transferDirTarget != null && failureReason == FAILURE_REASON.NO_FAILURE && !isStopped) {
+                        if (!Rclone(mContext).ensureDestinationDirectory(remoteItem, destination, transferDirItem, transferDirTarget)) {
                             failureReason = FAILURE_REASON.RCLONE_ERROR
-                            log("Copy: failed to create copied directory")
+                            log("Transfer: failed to create destination directory")
                         }
                     }
                 } finally {

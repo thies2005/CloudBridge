@@ -22,6 +22,9 @@
     <string name="task_changed">The task changed after it was queued. Review the current settings before starting it again.</string>
     <string name="task_move_interrupted">The move was interrupted. Check both folders before starting it again.</string>
     <string name="task_filter_in_use">A saved task still uses this filter. Remove it from the task before deleting it.</string>
-    <string name="task_move_filter_unsafe">Move requires nonempty filter patterns and at least one Exclude rule. Include rules alone also move unmatched files. To move only matches, end with an Exclude rule for **.</string>
+    <string name="task_move_filter_unsafe">Move requires nonempty patterns. If you use Include rules, end with an Exclude rule for ** to keep unmatched files at the source.</string>
     <string name="task_move_filter_edit">Saved move tasks use this filter. Changing it can remove additional files from the source on the next run, including scheduled runs. Save these rules?</string>
+    <string name="task_followup_cycle">A follow-up leads back to this task. Remove the loop before running it.</string>
+    <string name="import_moves_paused">Move triggers disabled and follow-ups to Move removed. Review the tasks before setting up automation again.</string>
+    <string name="import_transfers_pending">Finish or cancel pending transfers before importing a configuration.</string>
 </resources>

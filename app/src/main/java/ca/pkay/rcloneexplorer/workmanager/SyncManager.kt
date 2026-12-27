@@ -13,15 +13,48 @@ import ca.pkay.rcloneexplorer.Items.Task
 import ca.pkay.rcloneexplorer.Items.Trigger
 import java.util.Random
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantReadWriteLock
 
 class SyncManager(private var mContext: Context) {
 
     companion object {
         internal const val SYNC_WORK_TAG = "sync_work"
+
+        // Keep scheduled launches out of the gap between the pending-work check and restore.
+        private val configLock = ReentrantReadWriteLock()
+
+        @JvmStatic
+        fun withConfigImport(action: java.util.concurrent.Callable<Boolean>): Boolean {
+            val lock = configLock.writeLock()
+            lock.lock()
+            return try {
+                action.call()
+            } finally {
+                lock.unlock()
+            }
+        }
+
+        // A restored configuration may reuse a remote name for a different account.
+        @JvmStatic
+        fun hasPendingTransfers(context: Context): Boolean {
+            val manager = WorkManager.getInstance(context)
+            return listOf(SYNC_WORK_TAG, EphemeralTaskManager.EPHEMERAL_WORK_TAG).any { tag ->
+                manager.getWorkInfosByTag(tag).get().any { !it.state.isFinished }
+            }
+        }
     }
 
     fun queue(trigger: Trigger) {
-        queue(trigger.triggerTarget)
+        val lock = configLock.readLock()
+        if (!lock.tryLock()) return
+        try {
+            val current = DatabaseHandler(mContext).use { it.getTrigger(trigger.id) }
+            if (current?.isEnabled == true && current.triggerTarget == trigger.triggerTarget) {
+                queue(trigger.triggerTarget)
+            }
+        } finally {
+            lock.unlock()
+        }
     }
 
     fun queue(task: Task) {

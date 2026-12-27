@@ -856,9 +856,11 @@ public class MainActivity extends AppCompatActivity
         private final int FAILURE_ZIP_INVALID_JSON = 4;
         private final int FAILURE_ZIP_INVALID_CONF = 5;
         private final int FAILURE_ZIP_MISSING_CONF = 6;
+        private final int FAILURE_TRANSFERS_PENDING = 7;
 
         private int statusCode = FAILURE_UNSPECIFIED;
         private boolean preferencesRestoredFromZip = false;
+        private boolean movesPaused;
         private LoadingDialog loadingDialog;
 
 
@@ -876,7 +878,19 @@ public class MainActivity extends AppCompatActivity
 
         @Override
         protected Boolean doInBackground(Uri... uris) {
+            return SyncManager.withConfigImport(() -> importConfig(uris));
+        }
 
+        private boolean importConfig(Uri[] uris) {
+            try {
+                if (SyncManager.hasPendingTransfers(context)) {
+                    statusCode = FAILURE_TRANSFERS_PENDING;
+                    return false;
+                }
+            } catch (Exception e) {
+                if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+                return false;
+            }
             ContentResolver resolver = context.getContentResolver();
             String mime = resolver.getType(uris[0]);
 
@@ -925,7 +939,7 @@ public class MainActivity extends AppCompatActivity
                 }
 
                 try {
-                    Importer.importJson(databaseJson, context);
+                    movesPaused = Importer.importJson(databaseJson, context);
                     SharedPreferencesBackup.importJson(preferencesJson, context);
                     preferencesRestoredFromZip = true;
                 } catch (Exception e) {
@@ -965,6 +979,9 @@ public class MainActivity extends AppCompatActivity
             String errorMessage = getString(R.string.copying_rclone_config_fail);
             if (!success) {
                 switch (statusCode) {
+                    case FAILURE_TRANSFERS_PENDING:
+                        errorMessage = getString(R.string.import_transfers_pending);
+                        break;
                     case FAILURE_RCLONE_CONF_NOT_VALID:
                     case FAILURE_ZIP_INVALID_CONF:
                         errorMessage = getString(R.string.import_configuration_fail_rclone);
@@ -982,6 +999,9 @@ public class MainActivity extends AppCompatActivity
             }
 
             SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context);
+            if (movesPaused) {
+                Toast.makeText(context, R.string.import_moves_paused, Toast.LENGTH_LONG).show();
+            }
             if (!preferencesRestoredFromZip) {
                 SharedPreferences.Editor editor = sharedPreferences.edit();
                 editor.remove(getString(R.string.shared_preferences_pinned_remotes));

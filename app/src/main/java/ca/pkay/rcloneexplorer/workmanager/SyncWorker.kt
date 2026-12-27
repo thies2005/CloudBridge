@@ -114,7 +114,7 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
 
 
     internal enum class FAILURE_REASON {
-        NO_FAILURE, NO_UNMETERED, NO_CONNECTION, RCLONE_ERROR, CONNECTIVITY_CHANGED, CANCELLED, NO_TASK, UNSUPPORTED_DIRECTION, MISSING_FILTER, UNSAFE_FILTER, TASK_CHANGED, MOVE_INTERRUPTED
+        NO_FAILURE, NO_UNMETERED, NO_CONNECTION, RCLONE_ERROR, CONNECTIVITY_CHANGED, CANCELLED, NO_TASK, UNSUPPORTED_DIRECTION, MISSING_FILTER, UNSAFE_FILTER, TASK_CHANGED, MOVE_INTERRUPTED, FOLLOWUP_CYCLE
     }
 
     // Objects
@@ -186,6 +186,10 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
                     failureReason = FAILURE_REASON.TASK_CHANGED
                 runAttemptCount > 0 && SyncDirectionObject.isMove(mTask.direction) ->
                     failureReason = FAILURE_REASON.MOVE_INTERRUPTED
+                inputData.keyValueMap.containsKey(TASK_ID) &&
+                    ((mTask.onSuccessFollowup ?: 0L) > 0 || (mTask.onFailFollowup ?: 0L) > 0) &&
+                    mTask.hasFollowupCycle(mDatabase.allTasks) ->
+                    failureReason = FAILURE_REASON.FOLLOWUP_CYCLE
                 else -> handleTask(taskFilter)
             }
             postSync()
@@ -409,6 +413,10 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
                 showCancelledNotification(notificationId)
                 return
             }
+            FAILURE_REASON.FOLLOWUP_CYCLE -> {
+                showFailNotification(notificationId, getString(R.string.task_followup_cycle))
+                return
+            }
             FAILURE_REASON.TASK_CHANGED, FAILURE_REASON.MOVE_INTERRUPTED -> {
                 // Skipping a stale request must not launch its newly configured failure task.
                 val message = if (failureReason == FAILURE_REASON.TASK_CHANGED) R.string.task_changed
@@ -458,7 +466,8 @@ class SyncWorker (private var mContext: Context, workerParams: WorkerParameters)
     }
 
     private fun retryAction(notificationId: Int): PendingIntent? {
-        if (mTask.id == -1L || failureReason == FAILURE_REASON.TASK_CHANGED || SyncDirectionObject.isMove(mTask.direction)) return null
+        if (mTask.id == -1L || failureReason == FAILURE_REASON.TASK_CHANGED ||
+            failureReason == FAILURE_REASON.FOLLOWUP_CYCLE || SyncDirectionObject.isMove(mTask.direction)) return null
         return SyncRestartAction.pendingIntent(mContext, id, inputData, notificationId)
     }
 

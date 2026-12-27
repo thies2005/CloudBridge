@@ -19,6 +19,7 @@ import java.util.regex.Pattern;
 import ca.pkay.rcloneexplorer.Database.DatabaseHandler;
 import ca.pkay.rcloneexplorer.Items.Filter;
 import ca.pkay.rcloneexplorer.Items.Task;
+import ca.pkay.rcloneexplorer.Items.SyncDirectionObject;
 import ca.pkay.rcloneexplorer.Items.Trigger;
 
 public class Importer {
@@ -27,7 +28,7 @@ public class Importer {
     private static final Pattern SAFE_REMOTE_NAME_PATTERN =
             Pattern.compile("^[\\p{L}\\p{N}_.+@]+(?:[ -][\\p{L}\\p{N}_.+@ -]*[\\p{L}\\p{N}_.+@-])?$");
 
-    public static void importJson(String json, Context context) throws JSONException {
+    public static boolean importJson(String json, Context context) throws JSONException {
         validateJson(json);
         ArrayList<Trigger> triggers = createTriggerlist(json);
         ArrayList<Filter> filters = createFilterList(json);
@@ -46,9 +47,38 @@ public class Importer {
                 safeTasks.add(task);
             }
         }
+        boolean paused = pauseImportedMoves(triggers, safeTasks);
         try (DatabaseHandler dbHandler = new DatabaseHandler(context)) {
             dbHandler.replaceAll(triggers, filters, safeTasks);
         }
+        return paused;
+    }
+
+    // Break every automatic entry into a restored Move, including indirect task chains.
+    @VisibleForTesting
+    static boolean pauseImportedMoves(java.util.List<Trigger> triggers, java.util.List<Task> tasks) {
+        HashSet<Long> moves = new HashSet<>();
+        for (Task task : tasks) {
+            if (SyncDirectionObject.isMove(task.getDirection())) moves.add(task.getId());
+        }
+        boolean paused = false;
+        for (Trigger trigger : triggers) {
+            if (trigger.isEnabled() && moves.contains(trigger.getTriggerTarget())) {
+                trigger.setEnabled(false);
+                paused = true;
+            }
+        }
+        for (Task task : tasks) {
+            if (moves.contains(task.getOnSuccessFollowup())) {
+                task.setOnSuccessFollowup(-1L);
+                paused = true;
+            }
+            if (moves.contains(task.getOnFailFollowup())) {
+                task.setOnFailFollowup(-1L);
+                paused = true;
+            }
+        }
+        return paused;
     }
 
     @VisibleForTesting

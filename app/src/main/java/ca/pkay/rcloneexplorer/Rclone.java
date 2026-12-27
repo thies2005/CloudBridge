@@ -1929,7 +1929,8 @@ public class Rclone {
         return startFileTransfer(operation, options, resolved[0], resolved[1], source, destination);
     }
 
-    public boolean ensureCopiedDirectory(RemoteItem source, RemoteItem destination, FileItem item, String folder) {
+    // Streamed transfers can succeed without creating an empty top-level directory.
+    public boolean ensureDestinationDirectory(RemoteItem source, RemoteItem destination, FileItem item, String folder) {
         if (item == null || !item.isDir()) return false;
         String[] resolved = validatedTransfer(source, destination, item, folder);
         if (resolved == null) return false;
